@@ -15,6 +15,11 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 
 
+class QuickReply(BaseModel):
+    label: str = Field(description="버튼에 보일 문구")
+    value: str = Field(description="버튼을 누르면 사용자 메시지로 보낼 문장")
+
+
 class ChatResponse(BaseModel):
     session_id: str
     request_id: str | None = Field(
@@ -23,6 +28,10 @@ class ChatResponse(BaseModel):
     )
     status: Literal["completed", "needs_input", "setup_required", "failed"]
     answer: str
+    quick_replies: list[QuickReply] = Field(
+        default_factory=list,
+        description="needs_input일 때 답으로 고를 수 있는 버튼. value를 다음 message로 보낸다.",
+    )
     missing_settings: list[str] = Field(default_factory=list)
     tool_calls: list[str] = Field(default_factory=list)
     request_context: dict[str, Any] = Field(default_factory=dict)

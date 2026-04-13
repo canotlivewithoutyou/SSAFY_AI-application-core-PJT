@@ -108,6 +108,38 @@ function addMessage(role, text, { error = false } = {}) {
   wrapper.append(label, paragraph);
   elements.messages.append(wrapper);
   wrapper.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  return wrapper;
+}
+
+// Answer buttons for the assistant's question (진료과, 이동시간). A click sends
+// the button's value as the next user message, so the conversation log reads
+// the same as typing it.
+function addQuickReplies(wrapper, replies) {
+  if (!replies?.length) return;
+  const group = document.createElement("div");
+  group.className = "quick-replies";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "답변 선택");
+  replies.forEach((reply) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "quick-reply";
+    button.textContent = reply.label;
+    button.addEventListener("click", () => {
+      if (elements.send.disabled) return;
+      elements.message.value = reply.value;
+      elements.form.requestSubmit();
+    });
+    group.append(button);
+  });
+  wrapper.append(group);
+  wrapper.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function disableQuickReplies() {
+  document.querySelectorAll(".quick-reply").forEach((button) => {
+    button.disabled = true;
+  });
 }
 
 function formatDateTime(value, options = {}) {
@@ -714,6 +746,7 @@ elements.form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const message = elements.message.value.trim();
   if (!message) return;
+  disableQuickReplies(); // Older answer buttons belong to a question already answered.
   addMessage("user", message);
   elements.message.value = "";
   elements.send.disabled = true;
@@ -729,7 +762,8 @@ elements.form.addEventListener("submit", async (event) => {
     if (sequence !== requestSequence) return; // A newer request owns the screen.
     latestResponse = response;
     finishProgress(response, summary);
-    addMessage("assistant", response.answer, { error: response.status === "failed" || response.status === "setup_required" });
+    const reply = addMessage("assistant", response.answer, { error: response.status === "failed" || response.status === "setup_required" });
+    if (response.status === "needs_input") addQuickReplies(reply, response.quick_replies);
     renderTrace(response, summary);
     if (response.recommendation) {
       renderRecommendation(response);

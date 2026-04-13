@@ -71,9 +71,10 @@ API는 목적별로 경로를 나눕니다: `system`(상태·메타), `chat`(대
 | `request_id` | string | 이번 요청의 실행 ID. 실행 로그 조회에 사용 |
 | `status` | `completed` \| `needs_input` \| `setup_required` \| `failed` | 처리 결과 |
 | `answer` | string | 최종 응답 문장 (추천 근거, 제외 사유, 의료 안내 포함) |
+| `quick_replies` | `{label, value}[]` | `needs_input`일 때 답으로 고를 버튼. 진료과 질문(갈 수 있는 진료과 + `상관없음`)과 이동시간 질문(15분·30분·1시간·상관없음)에서 채움. 버튼을 누르면 `value`를 다음 요청의 `message`로 보냄. 그 밖에는 빈 배열 |
 | `missing_settings` | string[] | `setup_required`일 때 필요한 환경변수 **이름** |
 | `tool_calls` | string[] | 실행 순서대로의 Tool 이름. 캐시 재사용은 `이름:cache` |
-| `request_context` | object | 분석한 요청 조건 (출발지·좌표, 기관 종류, 출발 시각, 이동시간 상한 등) |
+| `request_context` | object | 분석한 요청 조건 (출발지·좌표, 기관 종류, 진료과 `department`(표준 이름 또는 `any`), 출발 시각, 이동시간 상한 등) |
 | `recommendation` | object \| null | 선택한 기관과 상세·경로·판단 근거 |
 | `plan_draft` | PlanCreate \| null | 바로 저장할 수 있는 계획 초안 |
 | `excluded_candidates` | object[] | 제외 후보의 `institution_id`, `name`, `code`, `reason`, `expected_arrival_at` |
@@ -84,7 +85,7 @@ API는 목적별로 경로를 나눕니다: `system`(상태·메타), `chat`(대
 | 값 | 조건 |
 |---|---|
 | `completed` | 추천 후보 선택, 또는 사용법 안내처럼 Tool이 필요 없는 요청 |
-| `needs_input` | 필수 조건 누락이나 동명 장소로 사용자 확인이 필요 |
+| `needs_input` | 필수 조건 누락, 동명 장소, 병원 진료과 미정으로 사용자 확인이 필요 |
 | `setup_required` | API 키나 모델 설정 누락. Planner를 실행하지 않음 |
 | `failed` | 조건을 충족하는 후보 없음, 재계획 상한 도달, 처리 중 예외 |
 

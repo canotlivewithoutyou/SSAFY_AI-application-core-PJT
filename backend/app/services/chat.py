@@ -206,6 +206,7 @@ def _handle(
         session_id=request.session_id,
         status=status,
         answer=str(outcome.get("final_answer") or "응답을 생성하지 못했습니다."),
+        quick_replies=list(outcome.get("quick_replies") or []) if status == "needs_input" else [],
         tool_calls=list(outcome.get("tool_calls") or []),
         request_context=dict(outcome.get("parsed_request") or {}),
         recommendation=dict(outcome.get("selected_candidate") or {}) or None,

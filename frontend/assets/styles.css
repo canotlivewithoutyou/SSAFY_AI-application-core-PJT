@@ -173,6 +173,20 @@ main { width: 100%; margin: 0 auto; }
 .user-message .message-label { color: var(--muted); }
 .error-message { border-left-color: var(--coral); background: var(--coral-soft); }
 .error-message .message-label { color: #b83f37; }
+.quick-replies { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.quick-reply {
+  border: 1px solid var(--mint);
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: var(--paper);
+  color: var(--mint-dark);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.quick-reply:hover:not(:disabled), .quick-reply:focus-visible { background: var(--mint-soft); }
+.quick-reply:disabled { border-color: var(--line); color: var(--muted); cursor: default; }
 
 .chat-form { padding-top: 4px; }
 .chat-form > label { display: block; margin-bottom: 8px; font-weight: 800; }
