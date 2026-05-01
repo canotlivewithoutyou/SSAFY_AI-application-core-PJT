@@ -17,7 +17,7 @@ from ..events import EventBus, EventPublisher, EventType, ExecutionEvent
 from ..services.availability import OpeningInterval, evaluate_visit
 from ..tools import ToolRegistry, ToolResult, build_registry
 from .llm import Analyzer, OpenAIAnalyzer
-from .parsing import SEOUL, extract_explicit_fields, normalize_llm_fields
+from .parsing import SEOUL, extract_explicit_fields, interpret_llm_output
 from .state import PlannerState
 
 
@@ -221,15 +221,24 @@ class PlannerAgent:
         analysis_source = "rules"
         analysis_reason = "명시된 장소·기관·시간·이동 상한을 규칙으로 추출했습니다."
         analysis_error: str | None = None
+        llm_rejected: list[str] = []
 
         if self.analyzer is not None:
             try:
+                awaiting = list(state.get("missing_fields") or [])
                 raw_analysis = self.analyzer.analyze(
                     message,
                     previous=previous,
                     now=current,
+                    awaiting=awaiting,
                 )
-                merged.update(normalize_llm_fields(raw_analysis))
+                llm_fields, llm_rejected = interpret_llm_output(
+                    raw_analysis,
+                    message,
+                    previous=previous,
+                    now=current,
+                )
+                merged.update(llm_fields)
                 analysis_source = "llm+rules"
                 analysis_reason = str(raw_analysis.get("reason") or analysis_reason)
             except Exception as error:
@@ -243,6 +252,8 @@ class PlannerAgent:
             message,
             previous=previous,
             now=current,
+            # missing_fields still holds what the previous turn asked for.
+            awaiting=list(state.get("missing_fields") or []),
         )
         merged.update(explicit)
 
@@ -317,6 +328,8 @@ class PlannerAgent:
                 "reason": analysis_reason,
                 "extracted_fields": sorted(merged),
                 "llm_error_type": analysis_error,
+                # Field names only; the rejected values may echo user text.
+                "llm_rejected_fields": llm_rejected,
             },
         )
         return update

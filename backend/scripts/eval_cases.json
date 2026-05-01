@@ -6,7 +6,8 @@
     "departure": "now | HH:MM(당일) | +N HH:MM(N일 뒤) | null",
     "travel": "최대 이동시간(분). 상관없음은 180, null이면 없어야 함",
     "holiday": "is_public_holiday",
-    "note": "기대값은 단일 값, 허용 값 목록, 또는 {\"llm\": [...], \"rules\": [...]} 모드별 목록. null은 비워 두고 되묻기."
+    "note": "기대값은 단일 값, 허용 값 목록, 또는 {\"llm\": [...], \"rules\": [...]} 모드별 목록. null은 비워 두고 되묻기.",
+    "awaiting": "직전 턴에 되물은 필드(planner state의 missing_fields)"
   },
   "cases": [
     {
@@ -242,7 +243,13 @@
       "message": "창원중앙역",
       "expect": {
         "origin": "창원중앙역"
-      }
+      },
+      "awaiting": [
+        "origin",
+        "institution_type",
+        "departure_at",
+        "max_travel_seconds"
+      ]
     },
     {
       "id": "answer-type",
@@ -255,7 +262,12 @@
         "origin": "창원중앙역",
         "type": "pharmacy",
         "travel": null
-      }
+      },
+      "awaiting": [
+        "institution_type",
+        "departure_at",
+        "max_travel_seconds"
+      ]
     },
     {
       "id": "answer-minutes",
@@ -270,7 +282,11 @@
         "type": "pharmacy",
         "departure": "now",
         "travel": 20
-      }
+      },
+      "awaiting": [
+        "departure_at",
+        "max_travel_seconds"
+      ]
     },
     {
       "id": "answer-long",
@@ -284,7 +300,12 @@
         "type": "hospital",
         "departure": "18:10",
         "travel": 180
-      }
+      },
+      "awaiting": [
+        "institution_type",
+        "departure_at",
+        "max_travel_seconds"
+      ]
     },
     {
       "id": "follow-offset",
@@ -627,6 +648,98 @@
         "origin": "창원 한마음병원",
         "type": "pharmacy",
         "travel": 10
+      }
+    },
+    {
+      "id": "h-d-hour-half",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "천안역에서 약국 1시간 반 이내",
+      "expect": {
+        "origin": "천안역",
+        "type": "pharmacy",
+        "departure": "now",
+        "travel": 90
+      }
+    },
+    {
+      "id": "h-d-hangul-two",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "목포역에서 병원 두 시간 안에",
+      "expect": {
+        "origin": "목포역",
+        "type": "hospital",
+        "departure": "now",
+        "travel": 120
+      }
+    },
+    {
+      "id": "h-d-naero",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "춘천역에서 약국 15분 내로",
+      "expect": {
+        "origin": "춘천역",
+        "type": "pharmacy",
+        "departure": "now",
+        "travel": 15
+      }
+    },
+    {
+      "id": "h-d-geori",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "강릉역에서 차로 20분 거리 약국",
+      "expect": {
+        "origin": "강릉역",
+        "type": "pharmacy",
+        "departure": "now",
+        "travel": 20
+      }
+    },
+    {
+      "id": "h-d-answer-hour",
+      "group": "holdout",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy"
+      },
+      "last_question": null,
+      "message": "한 시간이요",
+      "expect": {
+        "origin": "창원중앙역",
+        "departure": "now",
+        "travel": 60
+      },
+      "awaiting": [
+        "departure_at",
+        "max_travel_seconds"
+      ]
+    },
+    {
+      "id": "h-d-bare-no-context",
+      "group": "holdout",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy"
+      },
+      "last_question": null,
+      "message": "20분",
+      "expect": {
+        "travel": {
+          "llm": [
+            20,
+            null
+          ],
+          "rules": [
+            null
+          ]
+        }
       }
     }
   ]

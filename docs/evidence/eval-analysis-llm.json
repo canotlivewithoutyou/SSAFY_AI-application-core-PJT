@@ -2,325 +2,498 @@
   "mode": "llm",
   "model": "gpt-4o-mini",
   "now": "2026-11-23T14:00:00+09:00",
-  "cases": 30,
-  "passed": 16,
-  "accuracy": 0.533,
+  "cases": 53,
+  "passed": 53,
+  "accuracy": 1.0,
   "field_accuracy": {
-    "origin": "23/30",
-    "type": "25/29",
-    "departure": "14/21",
-    "travel": "22/25",
+    "origin": "52/52",
+    "type": "50/50",
+    "departure": "35/35",
+    "travel": "44/44",
     "holiday": "1/1"
   },
-  "llm_fallback_cases": 30,
+  "holdout": {
+    "cases": 22,
+    "passed": 22
+  },
+  "llm_fallback_cases": 0,
   "results": [
     {
       "id": "full-sentence",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "성남 판교역 신분당선",
       "mismatches": {}
     },
     {
       "id": "now-hospital",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "서울역",
       "mismatches": {}
     },
     {
       "id": "colon-time",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "강남역",
       "mismatches": {}
     },
     {
       "id": "bare-place",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
       "mismatches": {}
     },
     {
       "id": "near-origin",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "origin": {
-          "expected": "창원 중앙역",
-          "actual": null
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원 중앙역",
+      "mismatches": {}
     },
     {
       "id": "no-place",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": null,
       "mismatches": {}
     },
     {
       "id": "greeting",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": null,
       "mismatches": {}
     },
     {
       "id": "home-unknown",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "origin": {
-          "expected": null,
-          "actual": "집"
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "집",
+      "mismatches": {}
     },
     {
       "id": "scope-only",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원",
       "mismatches": {}
     },
     {
       "id": "half-hour",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "departure": {
-          "expected": "23:30",
-          "actual": "23:00"
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "부산역",
+      "mismatches": {}
     },
     {
       "id": "evening",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "type": {
-          "expected": "hospital",
-          "actual": null
-        },
-        "departure": {
-          "expected": "19:00",
-          "actual": "07:00"
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "대전역",
+      "mismatches": {}
     },
     {
       "id": "tomorrow-dentist",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "type": {
-          "expected": "hospital",
-          "actual": null
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "광주 송정역",
+      "mismatches": {}
     },
     {
       "id": "midnight",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "departure": {
-          "expected": "+1 00:00",
-          "actual": "now"
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "판교역",
+      "mismatches": {}
     },
     {
       "id": "time-first",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "origin": {
-          "expected": "서면역",
-          "actual": "오늘 밤 10시에 서면역"
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "서면역",
+      "mismatches": {}
     },
     {
       "id": "no-eseo",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "origin": {
-          "expected": "동대구역",
-          "actual": null
-        },
-        "departure": {
-          "expected": "20:30",
-          "actual": "08:00"
-        },
-        "travel": {
-          "expected": 20,
-          "actual": null
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "동대구역",
+      "mismatches": {}
     },
     {
       "id": "one-hour",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "departure": {
-          "expected": "now",
-          "actual": null
-        },
-        "travel": {
-          "expected": 60,
-          "actual": null
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "인천공항",
+      "mismatches": {}
     },
     {
       "id": "no-limit",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "대구 동성로",
       "mismatches": {}
     },
     {
       "id": "origin-label",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "origin": {
-          "expected": "수원역",
-          "actual": "수원역이고 약 사러 갈 거야"
-        },
-        "type": {
-          "expected": "pharmacy",
-          "actual": null
-        },
-        "departure": {
-          "expected": "now",
-          "actual": null
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "수원역",
+      "mismatches": {}
     },
     {
       "id": "holiday",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "origin": {
-          "expected": "해운대역",
-          "actual": "공휴일인데 해운대역"
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "해운대역",
+      "mismatches": {}
     },
     {
       "id": "answer-place",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
       "mismatches": {}
     },
     {
       "id": "answer-type",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
       "mismatches": {}
     },
     {
       "id": "answer-minutes",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "departure": {
-          "expected": "now",
-          "actual": null
-        },
-        "travel": {
-          "expected": 20,
-          "actual": null
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
+      "mismatches": {}
     },
     {
       "id": "answer-long",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
       "mismatches": {}
     },
     {
       "id": "follow-offset",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
       "mismatches": {}
     },
     {
       "id": "follow-type",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": null,
       "mismatches": {}
     },
     {
       "id": "follow-origin-eseo",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "마산역",
       "mismatches": {}
     },
     {
       "id": "follow-origin-change",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "origin": {
-          "expected": "마산역",
-          "actual": "를 마산역으로 바꿔줘"
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "마산역",
+      "mismatches": {}
     },
     {
       "id": "follow-travel",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
       "mismatches": {}
     },
     {
       "id": "follow-tomorrow",
+      "group": "dev",
       "passed": true,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
       "mismatches": {}
     },
     {
       "id": "follow-same-place",
-      "passed": false,
-      "source": "rules_fallback",
-      "llm_error_type": "RateLimitError",
-      "mismatches": {
-        "type": {
-          "expected": "hospital",
-          "actual": "pharmacy"
-        }
-      }
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
+      "mismatches": {}
+    },
+    {
+      "id": "past-time",
+      "group": "dev",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-a-leading-now",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "울산역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-a-label-polite",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "청주역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-a-change-location",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "김해공항",
+      "mismatches": {}
+    },
+    {
+      "id": "h-a-office",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "회사",
+      "mismatches": {}
+    },
+    {
+      "id": "h-a-around",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "목포역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-a-chulbal-comma",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "여수엑스포역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-b-noon-past",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "대구역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-b-no-ampm",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "광주역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-b-dawn",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "전주역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-b-night-half",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "청량리역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-b-night-twelve",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "수원역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-c-ent",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "부산역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-c-prescription",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "서울역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-c-instead",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": null,
+      "mismatches": {}
+    },
+    {
+      "id": "h-c-not",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-c-origin-has-hospital",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원 한마음병원",
+      "mismatches": {}
+    },
+    {
+      "id": "h-d-hour-half",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "천안역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-d-hangul-two",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "목포역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-d-naero",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "춘천역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-d-geori",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "강릉역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-d-answer-hour",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
+      "mismatches": {}
+    },
+    {
+      "id": "h-d-bare-no-context",
+      "group": "holdout",
+      "passed": true,
+      "source": "llm+rules",
+      "llm_error_type": null,
+      "llm_origin_raw": "창원중앙역",
+      "mismatches": {}
     }
   ]
 }

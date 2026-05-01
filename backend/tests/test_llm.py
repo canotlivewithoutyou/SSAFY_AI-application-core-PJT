@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 from backend.app.agents.llm import OpenAIAnalyzer
 from backend.app.config import get_settings
@@ -52,6 +53,23 @@ class LLMToolSelectionTests(unittest.TestCase):
             item for item in model.tools if item["function"]["name"] == "search_place"
         )
         self.assertIn("출발지", search_schema["function"]["description"])
+
+
+class AnalysisPromptTests(unittest.TestCase):
+    def test_prompt_carries_previous_question_and_context_only(self) -> None:
+        now = datetime(2026, 11, 23, 14, 0, tzinfo=timezone(timedelta(hours=9)))
+        prompt = OpenAIAnalyzer.build_prompt(
+            "20분",
+            previous={"origin_query": "창원중앙역", "origin_longitude": 128.6},
+            now=now,
+            awaiting=["max_travel_seconds"],
+        )
+
+        self.assertIn("직전에 서비스가 물어본 항목: 최대 이동시간", prompt)
+        self.assertIn("창원중앙역", prompt)
+        self.assertNotIn("128.6", prompt)
+        self.assertIn("2026-11-23 14:00 (월요일)", prompt)
+        self.assertIn("최신 메시지: 20분", prompt)
 
 
 if __name__ == "__main__":

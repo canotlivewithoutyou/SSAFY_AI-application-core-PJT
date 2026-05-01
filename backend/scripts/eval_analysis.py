@@ -9,13 +9,16 @@ Usage from the repository root::
     python -m backend.scripts.eval_analysis --mode rules
     python -m backend.scripts.eval_analysis --mode llm
     python -m backend.scripts.eval_analysis --mode llm --save   # docs/evidence/eval-analysis-llm.json
+    python -m backend.scripts.eval_analysis --mode llm-only
 
 Expected values may be a single value, a list of acceptable values, or an
 object keyed by mode (``{"llm": [20, null], "rules": [null]}``). ``null`` means
 the field must stay empty so the planner asks the user. A case may override the
 global ``now``.
 
-``rules`` ignores the LLM even when a key is configured. ``llm`` uses the
+``rules`` ignores the LLM even when a key is configured. ``llm-only`` measures
+the model plus field verification with no rule override, i.e. how much the LLM
+gets right on its own. ``llm`` uses the
 configured OpenAI model; each case costs one model call. ``last_question`` in a
 case is recorded for the next analyzer version and is not sent yet.
 """
@@ -31,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.app.agents.llm import OpenAIAnalyzer
-from backend.app.agents.parsing import SEOUL
+from backend.app.agents.parsing import SEOUL, interpret_llm_output
 from backend.app.agents.planner import PlannerAgent
 from backend.app.config import PROJECT_ROOT, get_settings
 
@@ -53,11 +56,18 @@ class _RecordingAnalyzer:
     def __init__(self, inner: OpenAIAnalyzer) -> None:
         self.inner = inner
         self.last_error: str | None = None
+        self.last_raw: dict[str, Any] | None = None
 
-    def analyze(self, message: str, *, previous: Any, now: datetime) -> dict[str, Any]:
+    def analyze(
+        self, message: str, *, previous: Any, now: datetime, awaiting: Any = ()
+    ) -> dict[str, Any]:
         self.last_error = None
+        self.last_raw = None
         try:
-            return self.inner.analyze(message, previous=previous, now=now)
+            self.last_raw = self.inner.analyze(
+                message, previous=previous, now=now, awaiting=awaiting
+            )
+            return self.last_raw
         except Exception as error:
             self.last_error = type(error).__name__
             raise
@@ -89,7 +99,8 @@ def _actual(parsed: dict[str, Any], now: datetime) -> dict[str, Any]:
 
 def _accepted(expected: Any, mode: str) -> list[Any]:
     if isinstance(expected, dict):
-        expected = expected[mode]
+        # llm-only is still an LLM-judged path, so it shares the llm expectations.
+        expected = expected["llm" if mode.startswith("llm") else mode]
     return expected if isinstance(expected, list) else [expected]
 
 
@@ -103,13 +114,39 @@ def _matches(field: str, expected: Any, actual: Any, mode: str) -> bool:
     return any(_same(field, option, actual) for option in _accepted(expected, mode))
 
 
+def _analyze_llm_only(
+    recorder: _RecordingAnalyzer, case: dict[str, Any], now: datetime
+) -> dict[str, Any]:
+    previous = dict(case["previous"])
+    try:
+        raw = recorder.analyze(
+            case["message"],
+            previous=previous,
+            now=now,
+            awaiting=list(case.get("awaiting") or []),
+        )
+    except Exception:
+        return {"parsed_request": previous, "analysis_source": "llm_failed"}
+    fields, _ = interpret_llm_output(raw, case["message"], previous=previous, now=now)
+    merged = {**previous, **fields}
+    # Same current-time default the planner applies when only the time is missing.
+    if (
+        merged.get("departure_at") is None
+        and merged.get("origin_query")
+        and merged.get("institution_type")
+        and merged.get("max_travel_seconds") is not None
+    ):
+        merged["departure_at"] = now
+    return {"parsed_request": merged, "analysis_source": "llm_only"}
+
+
 def run(mode: str) -> dict[str, Any]:
     spec = json.loads(CASES_PATH.read_text(encoding="utf-8"))
     default_now = datetime.fromisoformat(spec["now"]).astimezone(SEOUL)
     clock = {"now": default_now}
     settings = get_settings()
     recorder: _RecordingAnalyzer | None = None
-    if mode == "llm":
+    if mode in {"llm", "llm-only"}:
         if not (settings.openai_api_key and settings.openai_model):
             raise SystemExit("llm 모드에는 OPENAI_API_KEY와 OPENAI_MODEL이 필요합니다.")
         recorder = _RecordingAnalyzer(OpenAIAnalyzer(settings))
@@ -129,14 +166,18 @@ def run(mode: str) -> dict[str, Any]:
             else default_now
         )
         clock["now"] = now
-        update = agent._analyze_request(
-            {
-                "session_id": f"eval-{case['id']}",
-                "request_id": f"eval-{case['id']}",
-                "user_message": case["message"],
-                "parsed_request": dict(case["previous"]),
-            }
-        )
+        if mode == "llm-only":
+            update = _analyze_llm_only(recorder, case, now)
+        else:
+            update = agent._analyze_request(
+                {
+                    "session_id": f"eval-{case['id']}",
+                    "request_id": f"eval-{case['id']}",
+                    "user_message": case["message"],
+                    "parsed_request": dict(case["previous"]),
+                    "missing_fields": list(case.get("awaiting") or []),
+                }
+            )
         actual = _actual(update["parsed_request"], now)
         mismatches = {}
         for field, expected in case["expect"].items():
@@ -155,6 +196,10 @@ def run(mode: str) -> dict[str, Any]:
                 "passed": not mismatches,
                 "source": update["analysis_source"],
                 "llm_error_type": recorder.last_error if recorder else None,
+                # Eval data only: shows what the model proposed before verification.
+                "llm_origin_raw": (recorder.last_raw or {}).get("origin_place")
+                if recorder
+                else None,
                 "mismatches": mismatches,
             }
         )
@@ -178,14 +223,16 @@ def run(mode: str) -> dict[str, Any]:
                 item["passed"] for item in results if item["group"] == "holdout"
             ),
         },
-        "llm_fallback_cases": sum(item["source"] == "rules_fallback" for item in results),
+        "llm_fallback_cases": sum(
+            item["source"] in {"rules_fallback", "llm_failed"} for item in results
+        ),
         "results": results,
     }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("rules", "llm"), default="rules")
+    parser.add_argument("--mode", choices=("rules", "llm", "llm-only"), default="rules")
     parser.add_argument("--save", action="store_true")
     args = parser.parse_args()
 
@@ -199,6 +246,8 @@ def main() -> int:
         print(line)
         for field, diff in item["mismatches"].items():
             print(f"         {field}: expected={diff['expected']!r} actual={diff['actual']!r}")
+        if "origin" in item["mismatches"] and item.get("llm_origin_raw") is not None:
+            print(f"         llm origin_place(검증 전)={item['llm_origin_raw']!r}")
     print()
     print(f"mode={report['mode']} model={report['model']} passed={report['passed']}/{report['cases']} ({report['accuracy']:.0%})")
     print("field accuracy:", report["field_accuracy"])

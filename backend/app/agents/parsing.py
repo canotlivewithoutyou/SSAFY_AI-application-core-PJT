@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 
 SEOUL = timezone(timedelta(hours=9), name="Asia/Seoul")
@@ -145,9 +145,45 @@ def _origin_query(message: str) -> str | None:
 
 
 _NOT_A_PLACE = re.compile(
-    rf"\d|{_INSTITUTION_WORD}|오늘|내일|모레|지금|바로|즉시|찾아|알려|추천|도와|어디|뭐|"
+    rf"\d|시간|{_INSTITUTION_WORD}|오늘|내일|모레|지금|바로|즉시|찾아|알려|추천|도와|어디|뭐|"
     r"안녕|감사|고마|\?"
 )
+
+
+_KOREAN_COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4}
+_DURATION = (
+    r"(?:(\d{1,2}|한|두|세|네)\s*시간(?:\s*(반)|\s*(\d{1,2})\s*분)?|(\d{1,3})\s*분)"
+)
+_DURATION_PATTERN = re.compile(_DURATION)
+# ``20분 안에``, ``15분 내로``, ``1시간 반 이내``, ``20분 거리``.
+_LIMIT_AFTER = re.compile(r"\s*(?:정도\s*|쯤\s*)?(?:안|이내|이하|내|거리)")
+# A reply that is only a duration: ``20분``, ``한 시간이요``, ``차로 30분 정도``.
+_BARE_DURATION = re.compile(
+    r"\s*(?:차로\s*)?" + _DURATION + r"\s*(?:이요|요|정도|쯤|까지)?\s*[.!]?\s*"
+)
+
+
+def _duration_minutes(match: re.Match[str]) -> int:
+    hours, half, extra, minutes = match.groups()
+    if minutes is not None:
+        total = int(minutes)
+    else:
+        total = (_KOREAN_COUNTS.get(hours) or int(hours)) * 60
+        total += 30 if half else int(extra or 0)
+    return min(total, MAX_TRAVEL_MINUTES)
+
+
+def _travel_limit_minutes(message: str, awaiting: Sequence[str]) -> int | None:
+    for match in _DURATION_PATTERN.finditer(message):
+        if _LIMIT_AFTER.match(message[match.end() :]):
+            return _duration_minutes(match)
+    # Decision 2026-11-23: a bare ``20분`` is a travel limit only when the
+    # previous turn asked for one; otherwise leave it empty and ask.
+    if "max_travel_seconds" in awaiting:
+        bare = _BARE_DURATION.fullmatch(message)
+        if bare:
+            return _duration_minutes(bare)
+    return None
 
 
 def _institution_type(message: str, origin: str | None) -> str | None:
@@ -291,8 +327,12 @@ def extract_explicit_fields(
     *,
     previous: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    awaiting: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Extract fields explicitly present in the latest message.
+
+    ``awaiting`` lists the fields the previous turn asked for, so a short reply
+    such as ``20분`` can be read in that context.
 
     Missing fields are omitted, allowing the caller to preserve the previous
     session context without confusing omission with deletion.
@@ -311,9 +351,9 @@ def extract_explicit_fields(
     if institution_type:
         fields["institution_type"] = institution_type
 
-    travel_match = re.search(r"(\d{1,3})\s*분\s*(?:안|이내)", message)
-    if travel_match:
-        fields["max_travel_seconds"] = int(travel_match.group(1)) * 60
+    travel_minutes = _travel_limit_minutes(message, tuple(awaiting or ()))
+    if travel_minutes is not None:
+        fields["max_travel_seconds"] = travel_minutes * 60
     elif re.search(
         r"이동\s*시간[은는이가도]?\s*(?:상관\s*없|무관|제한\s*없|신경\s*안)",
         message,
@@ -354,25 +394,249 @@ def extract_explicit_fields(
     return fields
 
 
-def normalize_llm_fields(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize optional structured LLM output without accepting bad values."""
+_LLM_DAYS = {"today": 0, "tomorrow": 1, "day_after": 2}
 
+
+def _llm_departure(
+    spec: Mapping[str, Any],
+    previous: Mapping[str, Any],
+    current: datetime,
+) -> tuple[datetime, bool] | None:
+    """Turn the model's departure components into a datetime with the same
+    policy the rule path uses (next occurrence, midnight, past → tomorrow)."""
+
+    kind = spec.get("kind")
+    if kind == "now":
+        return current.replace(microsecond=0), False
+    if kind == "relative":
+        offset = spec.get("offset_minutes")
+        if not isinstance(offset, int) or offset <= 0:
+            return None
+        base = _previous_departure(previous) or current
+        return base + timedelta(minutes=offset), False
+    if kind != "clock":
+        return None
+    hour, minute = spec.get("hour"), spec.get("minute") or 0
+    day_offset = _LLM_DAYS.get(str(spec.get("day")))
+    if hour is None and day_offset is not None:
+        # ``내일 같은 시간이면?``: keep the previous clock time on the new day.
+        base = _previous_departure(previous)
+        if base is None:
+            return None
+        day = current.date() + timedelta(days=day_offset)
+        return datetime.combine(day, base.timetz().replace(tzinfo=None), SEOUL), False
+    if not isinstance(hour, int) or not 0 <= hour <= 23 or not 0 <= int(minute) <= 59:
+        return None
+    clock = time(hour, int(minute))
+    explicit_date = (
+        current.date() + timedelta(days=day_offset) if day_offset is not None else None
+    )
+    if hour == 0 and minute == 0:
+        clock_kind = "midnight"
+    elif not spec.get("am_pm_stated") and 1 <= hour <= 11:
+        clock_kind = "ambiguous"
+    else:
+        clock_kind = "fixed"
+    return _resolve_departure(clock, clock_kind, explicit_date, current)
+
+
+def normalize_llm_fields(
+    raw: Mapping[str, Any],
+    *,
+    previous: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Convert the structured LLM output into planner fields.
+
+    Dates are computed here, never by the model.
+    """
+
+    prior = previous or {}
+    current = (now or datetime.now(SEOUL)).astimezone(SEOUL)
     normalized: dict[str, Any] = {}
-    for key in ("origin_query", "institution_type", "is_public_holiday"):
-        value = raw.get(key)
-        if value is not None:
-            normalized[key] = value
-    minutes = raw.get("max_travel_minutes")
-    if isinstance(minutes, int) and 0 < minutes <= 180:
-        normalized["max_travel_seconds"] = minutes * 60
-    departure = raw.get("departure_at")
-    if isinstance(departure, str):
-        try:
-            parsed = datetime.fromisoformat(departure.replace("Z", "+00:00"))
-        except ValueError:
-            parsed = None
-        if parsed is not None:
-            normalized["departure_at"] = (
-                parsed.astimezone(SEOUL) if parsed.tzinfo else parsed.replace(tzinfo=SEOUL)
-            )
+    origin = raw.get("origin_place")
+    if isinstance(origin, str) and origin.strip():
+        normalized["origin_query"] = origin.strip()
+    if raw.get("institution_type") in {"hospital", "pharmacy"}:
+        normalized["institution_type"] = raw["institution_type"]
+    if raw.get("is_public_holiday") is True:
+        normalized["is_public_holiday"] = True
+
+    limit = raw.get("travel_limit")
+    if isinstance(limit, Mapping):
+        if limit.get("kind") == "no_limit":
+            normalized["max_travel_seconds"] = MAX_TRAVEL_MINUTES * 60
+        elif isinstance(limit.get("minutes"), int) and limit["minutes"] > 0:
+            normalized["max_travel_seconds"] = min(limit["minutes"], MAX_TRAVEL_MINUTES) * 60
+
+    spec = raw.get("departure")
+    if isinstance(spec, Mapping):
+        resolved = _llm_departure(spec, prior, current)
+        if resolved is not None:
+            normalized["departure_at"], normalized["departure_rolled_over"] = resolved
     return normalized
+
+
+_SCOPE_AFTER = r"\s*(?:권역|지역|일대|전체|전역|관내|(?:내|안|쪽)에서)"
+
+# Evidence that the message states a clock time (not ``한 시간``).
+_CLOCK_EVIDENCE = re.compile(
+    r"(?:\d{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|열한|열두)\s*시(?!간)|자정|정오|\d{1,2}:\d{2}"
+)
+_AM_PM_EVIDENCE = re.compile(r"오전|오후|아침|저녁|밤|새벽|낮|자정|정오|(?<!\d)(?:1[3-9]|2[0-4])\s*시|(?:1[3-9]|2[0-3]):\d{2}")
+_OFFSET_AFTER = re.compile(r"\s*(?:뒤|후|있다가|지나서)")
+
+
+def sanitize_llm_analysis(
+    raw: Mapping[str, Any],
+    message: str,
+) -> tuple[dict[str, Any], list[str]]:
+    """Drop or correct LLM fields the message gives no evidence for.
+
+    Returns the corrected raw output and the planner field names that were
+    dropped.
+    """
+
+    cleaned = dict(raw)
+    rejected: list[str] = []
+
+    departure = cleaned.get("departure")
+    if isinstance(departure, Mapping) and departure.get("kind") == "relative":
+        offset = departure.get("offset_minutes")
+        backed = any(
+            isinstance(offset, int)
+            and _duration_minutes(match) == min(offset, MAX_TRAVEL_MINUTES)
+            and _OFFSET_AFTER.match(message[match.end() :])
+            for match in _DURATION_PATTERN.finditer(message)
+        )
+        if not backed:
+            # ``한 시간 안에`` read as "leave in one hour".
+            cleaned["departure"] = None
+            rejected.append("departure_at")
+    elif isinstance(departure, Mapping) and departure.get("kind") == "clock":
+        spec = dict(departure)
+        if spec.get("day") is None:
+            # The model sometimes drops the day word; take it from the message.
+            if "모레" in message:
+                spec["day"] = "day_after"
+            elif "내일" in message:
+                spec["day"] = "tomorrow"
+        if spec.get("hour") is not None and not _CLOCK_EVIDENCE.search(message):
+            if spec.get("day") is not None:
+                # ``내일 같은 시간``: a day without a clock keeps the previous time.
+                spec["hour"] = None
+                spec["minute"] = None
+                cleaned["departure"] = spec
+            else:
+                # ``한 시간 안에`` read as 1 o'clock.
+                cleaned["departure"] = None
+                rejected.append("departure_at")
+        else:
+            hour = spec.get("hour")
+            if (
+                spec.get("am_pm_stated")
+                and isinstance(hour, int)
+                and not _AM_PM_EVIDENCE.search(message)
+            ):
+                # ``9시`` has no 오전/오후; let the next-occurrence rule decide.
+                spec["am_pm_stated"] = False
+                if 13 <= hour <= 23:
+                    spec["hour"] = hour - 12
+            cleaned["departure"] = spec
+
+    limit = cleaned.get("travel_limit")
+    if isinstance(limit, Mapping) and limit.get("kind") == "minutes":
+        minutes = limit.get("minutes")
+        backed = any(
+            isinstance(minutes, int)
+            and _duration_minutes(match) == min(minutes, MAX_TRAVEL_MINUTES)
+            and not _OFFSET_AFTER.match(message[match.end() :])
+            for match in _DURATION_PATTERN.finditer(message)
+        )
+        if not backed:
+            # ``30분 뒤에 출발`` is a departure offset, not a travel limit.
+            cleaned["travel_limit"] = None
+            rejected.append("max_travel_seconds")
+    return cleaned, rejected
+
+
+def interpret_llm_output(
+    raw: Mapping[str, Any],
+    message: str,
+    *,
+    previous: Mapping[str, Any],
+    now: datetime,
+) -> tuple[dict[str, Any], list[str]]:
+    """Sanitize, normalize and verify one LLM analysis.
+
+    Returns planner fields and the names of fields that were dropped.
+    """
+
+    sanitized, rejected = sanitize_llm_analysis(raw, message)
+    fields = normalize_llm_fields(sanitized, previous=previous, now=now)
+    fields, origin_rejected = verify_llm_fields(fields, message, previous)
+    return fields, rejected + origin_rejected
+
+
+_REQUEST_WORDS = re.compile(r"찾아|알려|추천|도와|갈\s*만한|가려|갈래|갈게|가고\s*싶")
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def verify_llm_origin(
+    value: Any,
+    message: str,
+    previous: Mapping[str, Any],
+) -> str | None:
+    """Accept an LLM-extracted origin only when the message backs it up.
+
+    The model sometimes echoes the whole request (``약국 찾아줘``) as the origin.
+    A value is kept when it is the origin already in context, or when it is a
+    clean place phrase that appears verbatim in the latest message.
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    if value == previous.get("origin_query"):
+        return value
+    # ``집에서 가까운`` → judge the part before 에서.
+    if "에서" in value:
+        value = value.split("에서", 1)[0]
+    cleaned = _clean_origin(value)
+    if cleaned is None:
+        return None
+    if _compact(cleaned) not in _compact(message):
+        return None
+    if _REQUEST_WORDS.search(cleaned):
+        return None
+    # ``창원 권역 내에서``: the place names a search scope, not a departure point.
+    if re.search(re.escape(cleaned) + _SCOPE_AFTER, message):
+        return None
+    if any(_STOP_VERB.fullmatch(token) for token in cleaned.split()):
+        return None
+    # The whole message is only an origin when it is a bare place name.
+    if _compact(cleaned) == _compact(message.strip(" ,.!?")) and _bare_place(message) is None:
+        return None
+    return cleaned
+
+
+def verify_llm_fields(
+    fields: Mapping[str, Any],
+    message: str,
+    previous: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Return LLM fields that passed verification and the names that were dropped."""
+
+    verified = dict(fields)
+    rejected: list[str] = []
+    if "origin_query" in verified:
+        origin = verify_llm_origin(verified["origin_query"], message, previous)
+        if origin is None:
+            verified.pop("origin_query")
+            rejected.append("origin_query")
+        else:
+            verified["origin_query"] = origin
+    return verified, rejected
+

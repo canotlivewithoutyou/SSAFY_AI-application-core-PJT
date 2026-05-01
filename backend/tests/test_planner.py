@@ -21,12 +21,19 @@ SEOUL = timezone(timedelta(hours=9), name="Asia/Seoul")
 
 
 class RuleAnalyzer:
-    def analyze(self, message, *, previous, now):
+    def analyze(self, message, *, previous, now, awaiting=()):
         return {"reason": "테스트 분석", "intent": "visit_plan"}
 
 
+class EchoAnalyzer:
+    """Mimics the model echoing the whole request as the origin."""
+
+    def analyze(self, message, *, previous, now, awaiting=()):
+        return {"reason": "echo", "intent": "visit_plan", "origin_place": message}
+
+
 class FailingAnalyzer:
-    def analyze(self, message, *, previous, now):
+    def analyze(self, message, *, previous, now, awaiting=()):
         raise PermissionError("simulated LLM rejection")
 
 
@@ -416,6 +423,59 @@ class PlannerGraphTests(unittest.TestCase):
         second = agent.run(session_id="rollover-session", message="병원으로 바꿔줘")
         self.assertEqual(second["parsed_request"]["departure_at"].day, 20)
         self.assertNotIn("이미 지나서", second["final_answer"])
+
+
+    def test_bare_minutes_answer_fills_the_asked_travel_limit(self) -> None:
+        registry = FakeRegistry()
+        agent = PlannerAgent(
+            self.settings,
+            registry=registry,
+            analyzer=RuleAnalyzer(),
+            now=lambda: self.now,
+        )
+        first = agent.run(session_id="answer-minutes-session", message="판교역에서 오늘 21시에 약국")
+        self.assertEqual(first["missing_fields"], ["max_travel_seconds"])
+
+        second = agent.run(session_id="answer-minutes-session", message="20분")
+
+        self.assertEqual(second["parsed_request"]["max_travel_seconds"], 20 * 60)
+        self.assertEqual(second["selected_candidate"]["institution_id"], "C2")
+
+    def test_bare_minutes_without_question_is_not_a_travel_limit(self) -> None:
+        agent = PlannerAgent(
+            self.settings,
+            registry=FakeRegistry(),
+            analyzer=RuleAnalyzer(),
+            now=lambda: self.now,
+        )
+        agent.run(
+            session_id="no-question-session",
+            message="판교역에서 오늘 21시에 출발해 차로 20분 안에 갈 약국 찾아줘",
+        )
+        second = agent.run(session_id="no-question-session", message="10분")
+
+        self.assertEqual(second["parsed_request"]["max_travel_seconds"], 20 * 60)
+
+
+    def test_echoed_llm_origin_is_rejected_and_logged(self) -> None:
+        registry = FakeRegistry()
+        bus = EventBus()
+        subscribe_logging_agent(bus, self.settings.database_path)
+        agent = PlannerAgent(
+            self.settings,
+            registry=registry,
+            analyzer=EchoAnalyzer(),
+            now=lambda: self.now,
+            publisher=bus,
+        )
+        result = agent.run(session_id="echo-session", message="약국 찾아줘")
+
+        self.assertNotIn("origin_query", result["parsed_request"])
+        self.assertEqual(registry.calls["search_place"], 0)
+        self.assertIn("출발지", result["clarification"])
+        events = list_events(self.settings.database_path, session_id="echo-session")
+        analysis = next(event for event in events if event["event_type"] == "llm.decision")
+        self.assertEqual(analysis["payload"]["llm_rejected_fields"], ["origin_query"])
 
 
 if __name__ == "__main__":
