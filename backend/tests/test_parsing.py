@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from backend.app.agents import departments
 from backend.app.agents.parsing import (
     interpret_llm_turn,
     extract_explicit_fields,
@@ -194,6 +195,19 @@ class LlmOriginVerificationTests(unittest.TestCase):
             "창원 한마음병원",
         )
 
+    def test_institution_or_department_alone_is_rejected(self) -> None:
+        previous = {"origin_query": "서대구고속버스터미널"}
+        for value, message in (
+            ("내과", "일단 내과로 찾아줘"),
+            ("소아과로", "소아과로 다시 봐줘"),
+            ("치과", "치과는?"),
+            ("이비인후과 쪽으로", "이비인후과 쪽으로 알아봐줘"),
+        ):
+            self.assertIsNone(verify_llm_origin(value, message, previous), value)
+
+    def test_place_named_after_a_clinic_is_kept(self) -> None:
+        self.assertEqual(verify_llm_origin("한빛내과", "한빛내과에서 출발하면?", {}), "한빛내과")
+
     def test_value_missing_from_the_message_is_rejected(self) -> None:
         self.assertIsNone(verify_llm_origin("부산역", "병원으로 바꿔줘", {}))
 
@@ -362,6 +376,29 @@ class LlmTurnValidationTests(unittest.TestCase):
         self.assertIn("selected_choices", turn["rejected"])
         turn = self.turn({"turn_role": "select_origin", "selected_choices": [1]}, "1번", choice_count=0)
         self.assertEqual(turn["role"], "conditions")
+        self.assertNotIn("origin_query", turn["fields"])
+
+    def test_bare_place_misread_as_a_pick_is_filled_by_the_rule(self) -> None:
+        # Session 2026-11-25: "서대구" on the first screen came back as select_origin [1].
+        misread = {"turn_role": "select_origin", "selected_choices": [1]}
+        turn = self.turn(misread, "서대구", choice_count=0)
+        self.assertEqual(turn["role"], "conditions")
+        self.assertEqual(turn["fields"]["origin_query"], "서대구")
+        self.assertEqual(turn["rule_filled"], ["origin_query"])
+        self.assertIn("selected_choices", turn["rejected"])
+        # Not a place, an origin already known, or candidates on screen: no fill.
+        self.assertNotIn("origin_query", self.turn(misread, "네", choice_count=0)["fields"])
+        known = self.turn(misread, "서대구", choice_count=0, previous={"origin_query": "부산역"})
+        self.assertNotIn("origin_query", known["fields"])
+        shown = self.turn(misread | {"selected_choices": [5]}, "서대구", choice_count=3)
+        self.assertEqual((shown["role"], shown["rule_filled"]), ("select_origin", []))
+        # The model gave some other value: its judgment stands.
+        with_type = self.turn(misread | {"institution_type": "pharmacy"}, "서대구 약국", choice_count=0)
+        self.assertEqual(with_type["rule_filled"], [])
+
+    def test_yes_no_replies_are_not_bare_places(self) -> None:
+        for reply in ("네", "아니요", "좋아요", "응"):
+            self.assertNotIn("origin_query", extract_explicit_fields(reply, now=self.NOW), reply)
 
     def test_answer_to_time_question_may_reuse_the_asked_minutes(self) -> None:
         raw = {"travel_limit": {"kind": "minutes", "minutes": 20},
@@ -388,6 +425,69 @@ class LlmTurnValidationTests(unittest.TestCase):
     def test_rule_fallback_never_takes_a_request_sentence_as_origin(self) -> None:
         for message in ("거기 말고 출발지 다시 정할래", "출발지 새로 골라 줘"):
             self.assertNotIn("origin_query", extract_explicit_fields(message, now=self.NOW))
+
+
+class DepartmentTests(unittest.TestCase):
+    PREVIOUS = {"origin_query": "판교역", "institution_type": "hospital", "max_travel_seconds": 1800}
+
+    def test_user_wording_maps_to_standard_names(self) -> None:
+        self.assertEqual(departments.requested("소아과 있는 데"), "소아청소년과")
+        self.assertEqual(departments.requested("비뇨기과로 바꿔줘"), "비뇨의학과")
+        self.assertEqual(departments.requested("정형외과 가야 해"), "정형외과")
+        self.assertEqual(departments.requested("내과 말고 피부과"), "피부과")
+        self.assertIsNone(departments.requested("한빛내과에서 출발", origin="한빛내과"))
+
+    def test_nmc_lists_match_by_item_not_substring(self) -> None:
+        dental = ["구강내과", "치주과", "소아치과"]
+        self.assertEqual(departments.offered(dental, "치과의원"), {"치과"})
+        self.assertFalse(departments.offers("내과", dental, "치과의원"))
+        self.assertTrue(departments.offers("한의원", ["한방내과"], None))
+        self.assertTrue(departments.offers("비뇨의학과", ["비뇨기과"]))
+        self.assertEqual(departments.offered(None, "의원"), set())
+
+    def test_rule_path_reads_department_and_any_answer(self) -> None:
+        fields = extract_explicit_fields("일단 내과로 찾아줘", previous=self.PREVIOUS, now=NOW)
+        self.assertEqual(fields["department"], "내과")
+        self.assertEqual(fields["institution_type"], "hospital")
+        answer = extract_explicit_fields(
+            "상관없음", previous=self.PREVIOUS, now=NOW, awaiting=["department"]
+        )
+        self.assertEqual(answer["department"], "any")
+        self.assertNotIn("max_travel_seconds", answer)
+        # Without the department question, 상관없음 is not a department answer.
+        self.assertNotIn("department", extract_explicit_fields("상관없음", previous=self.PREVIOUS, now=NOW))
+        no_limit = extract_explicit_fields(
+            "이동시간은 상관없어", previous=self.PREVIOUS, now=NOW, awaiting=["department"]
+        )
+        self.assertNotIn("department", no_limit)
+
+    def test_llm_department_needs_evidence(self) -> None:
+        def run(raw, message, awaiting=()):
+            return interpret_llm_output(
+                raw, message, previous=self.PREVIOUS, now=NOW, awaiting=awaiting
+            )
+
+        fields, rejected = run({"department": "소아청소년과"}, "소아과로 봐줘")
+        self.assertEqual(fields["department"], "소아청소년과")
+        self.assertEqual(fields["institution_type"], "hospital")
+        fields, rejected = run({"department": "내과"}, "30분 뒤 출발하면?")
+        self.assertNotIn("department", fields)
+        self.assertEqual(rejected, ["department"])
+        fields, _ = run({"department": "any"}, "상관없음")
+        self.assertNotIn("department", fields)
+        fields, _ = run({"department": "any"}, "상관없음", awaiting=["department"])
+        self.assertEqual(fields["department"], "any")
+
+    def test_llm_no_limit_needs_travel_evidence(self) -> None:
+        fields, rejected = interpret_llm_output(
+            {"department": "any", "travel_limit": {"kind": "no_limit"}},
+            "상관없음",
+            previous=self.PREVIOUS,
+            now=NOW,
+            awaiting=["department"],
+        )
+        self.assertNotIn("max_travel_seconds", fields)
+        self.assertIn("max_travel_seconds", rejected)
 
 
 if __name__ == "__main__":

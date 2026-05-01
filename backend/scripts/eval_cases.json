@@ -6,6 +6,7 @@
     "departure": "now | HH:MM(당일) | +N HH:MM(N일 뒤) | null",
     "travel": "최대 이동시간(분). 상관없음은 180, null이면 없어야 함",
     "holiday": "is_public_holiday",
+    "department": "표준 진료과명(예: 소아청소년과, 비뇨의학과) | any(상관없음) | null",
     "note": "기대값은 단일 값, 허용 값 목록, 또는 {\"llm\": [...], \"rules\": [...]} 모드별 목록. null은 비워 두고 되묻기.",
     "awaiting": "직전 턴에 되물은 필드(planner state의 missing_fields)"
   },
@@ -865,6 +866,161 @@
         "type": "pharmacy",
         "travel": 20
       }
+    },
+    {
+      "id": "real-department-follow-up",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": null,
+      "message": "일단 내과로 찾아줘",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "departure": "18:00", "travel": 30}
+    },
+    {
+      "id": "follow-department-retry",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": null,
+      "message": "피부과로 다시 알아봐줘",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "departure": "18:00", "travel": 30}
+    },
+    {
+      "id": "follow-department-short",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": null,
+      "message": "치과는?",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "departure": "18:00", "travel": 30}
+    },
+    {
+      "id": "follow-department-direction",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": null,
+      "message": "이비인후과 쪽으로요",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "departure": "18:00", "travel": 30}
+    },
+    {
+      "id": "follow-clinic-name-origin",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": null,
+      "message": "한빛내과에서 출발하면?",
+      "expect": {"origin": "한빛내과", "type": "hospital", "departure": "18:00", "travel": 30}
+    },
+    {
+      "id": "dept-in-first-message",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "강남역에서 소아과 30분 안에",
+      "expect": {"origin": "강남역", "type": "hospital", "travel": 30, "department": "소아청소년과"}
+    },
+    {
+      "id": "dept-follow-up-sets-department",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800, "department": "비뇨의학과"},
+      "last_question": null,
+      "message": "일단 내과로 찾아줘",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "travel": 30, "department": "내과"}
+    },
+    {
+      "id": "dept-answer-to-question",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": "어느 진료과를 찾으세요? 지금 조건으로 갈 수 있는 곳 기준이에요.",
+      "awaiting": ["department"],
+      "message": "이비인후과요",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "travel": 30, "department": "이비인후과"}
+    },
+    {
+      "id": "dept-any-answer",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": "어느 진료과를 찾으세요? 지금 조건으로 갈 수 있는 곳 기준이에요.",
+      "awaiting": ["department"],
+      "message": "아무 과나 괜찮아요",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "travel": 30, "department": "any"}
+    },
+    {
+      "id": "dept-any-button",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": "어느 진료과를 찾으세요? 지금 조건으로 갈 수 있는 곳 기준이에요.",
+      "awaiting": ["department"],
+      "message": "상관없음",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "travel": 30, "department": "any"}
+    },
+    {
+      "id": "dept-change-after-result",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800, "department": "내과"},
+      "last_question": null,
+      "message": "정형외과는 어때?",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "departure": "18:00", "travel": 30, "department": "정형외과"}
+    },
+    {
+      "id": "dept-old-name-synonym",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800, "department": "내과"},
+      "last_question": null,
+      "message": "비뇨기과로 바꿔줘",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "travel": 30, "department": "비뇨의학과"}
+    },
+    {
+      "id": "dept-negated",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800},
+      "last_question": null,
+      "message": "내과 말고 피부과",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "travel": 30, "department": "피부과"}
+    },
+    {
+      "id": "dept-cleared-for-pharmacy",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88, "institution_type": "hospital", "departure_at": "2026-11-23T18:00:00+09:00", "max_travel_seconds": 1800, "department": "내과"},
+      "last_question": null,
+      "message": "약국으로 바꿔줘",
+      "expect": {"origin": "서대구고속버스터미널", "type": "pharmacy", "travel": 30, "department": null}
+    },
+    {
+      "id": "dept-not-from-travel-no-limit",
+      "group": "holdout",
+      "previous": {"origin_query": "서대구고속버스터미널", "origin_name": "서대구고속버스터미널", "origin_longitude": 128.54, "origin_latitude": 35.88},
+      "last_question": null,
+      "message": "이동시간은 상관없고 병원",
+      "expect": {"origin": "서대구고속버스터미널", "type": "hospital", "travel": 180, "department": null}
+    },
+    {
+      "id": "real-first-turn-bare-place",
+      "group": "holdout",
+      "previous": {},
+      "last_question": "출발지와 기관 종류, 최대 이동시간을 알려 주세요. 시각을 생략하면 지금 출발로 확인해요.",
+      "message": "서대구",
+      "expect": {"origin": "서대구", "type": null, "travel": null}
+    },
+    {
+      "id": "first-turn-bare-station",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "울산역",
+      "expect": {"origin": "울산역", "type": null, "travel": null}
+    },
+    {
+      "id": "first-turn-bare-place-polite",
+      "group": "holdout",
+      "previous": {},
+      "last_question": "출발지와 기관 종류, 최대 이동시간을 알려 주세요. 시각을 생략하면 지금 출발로 확인해요.",
+      "message": "전주 한옥마을이요",
+      "expect": {"origin": ["전주 한옥마을", "전주 한옥마을이요"], "type": null, "travel": null}
+    },
+    {
+      "id": "first-turn-yes-is-not-a-place",
+      "group": "holdout",
+      "previous": {},
+      "last_question": "출발지와 기관 종류, 최대 이동시간을 알려 주세요. 시각을 생략하면 지금 출발로 확인해요.",
+      "message": "네",
+      "expect": {"origin": null, "type": null, "travel": null}
     }
   ]
 }

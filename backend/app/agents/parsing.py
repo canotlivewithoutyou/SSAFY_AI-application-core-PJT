@@ -13,6 +13,8 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
+from . import departments
+
 
 SEOUL = timezone(timedelta(hours=9), name="Asia/Seoul")
 
@@ -196,6 +198,12 @@ _NOT_A_PLACE = re.compile(
 )
 
 
+# Yes/no and filler replies are never a place name (``네``, ``아니요``, ``좋아요``).
+_SHORT_REPLY = re.compile(
+    r"(?:네|넵|예|응|웅|어|아니|아니요|아뇨|좋아|좋아요|괜찮아|괜찮아요|그래|그래요|오케이|ㅇㅇ|ㄴㄴ|몰라|모르겠어)(?:요)?"
+)
+
+
 _KOREAN_COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4}
 # ``20분 안에``, ``15분 내로``, ``1시간 반 이내``, ``20분 거리``.
 _LIMIT_AFTER = re.compile(r"\s*(?:정도\s*|쯤\s*)?(?:안|이내|이하|내|거리)")
@@ -299,6 +307,7 @@ def _bare_place(message: str) -> str | None:
     if (
         not text
         or len(text) > 30
+        or _SHORT_REPLY.fullmatch(text)
         or _NOT_A_PLACE.search(text)
         or requests_origin_reset(text)
         or _ends_like_a_request(text)
@@ -443,6 +452,13 @@ def extract_explicit_fields(
     if institution_type:
         fields["institution_type"] = institution_type
 
+    department = departments.requested(message, origin)
+    if department and fields.get("institution_type") != "pharmacy":
+        fields["department"] = department
+        fields["institution_type"] = "hospital"
+    elif "department" in (awaiting or ()) and departments.says_any(message):
+        fields["department"] = departments.ANY
+
     travel_minutes = _travel_limit_minutes(message, tuple(awaiting or ()))
     if travel_minutes is not None:
         fields["max_travel_seconds"] = travel_minutes * 60
@@ -553,6 +569,9 @@ def normalize_llm_fields(
         normalized["institution_type"] = raw["institution_type"]
     if raw.get("is_public_holiday") is True:
         normalized["is_public_holiday"] = True
+    department = raw.get("department")
+    if department in departments.STANDARD or department == departments.ANY:
+        normalized["department"] = department
 
     limit = raw.get("travel_limit")
     if isinstance(limit, Mapping):
@@ -582,6 +601,7 @@ def sanitize_llm_analysis(
     raw: Mapping[str, Any],
     message: str,
     pending_minutes: Sequence[int] = (),
+    awaiting: Sequence[str] = (),
 ) -> tuple[dict[str, Any], list[str]]:
     """Drop or correct LLM fields the message gives no evidence for.
 
@@ -658,6 +678,15 @@ def sanitize_llm_analysis(
             # ``30분 뒤에 출발`` is a departure offset, not a travel limit.
             cleaned["travel_limit"] = None
             rejected.append("max_travel_seconds")
+    elif (
+        isinstance(limit, Mapping)
+        and limit.get("kind") == "no_limit"
+        and "max_travel_seconds" not in awaiting
+        and not re.search(r"(?:이동|주행)\s*시간|거리|멀어도|오래\s*걸려도", message)
+    ):
+        # ``상관없음`` answering the department question is not "any travel time".
+        cleaned["travel_limit"] = None
+        rejected.append("max_travel_seconds")
     return cleaned, rejected
 
 
@@ -668,19 +697,25 @@ def interpret_llm_output(
     previous: Mapping[str, Any],
     now: datetime,
     pending_minutes: Sequence[int] = (),
+    awaiting: Sequence[str] = (),
 ) -> tuple[dict[str, Any], list[str]]:
     """Sanitize, normalize and verify one LLM analysis.
 
     Returns planner fields and the names of fields that were dropped.
     """
 
-    sanitized, rejected = sanitize_llm_analysis(raw, message, pending_minutes)
+    sanitized, rejected = sanitize_llm_analysis(raw, message, pending_minutes, awaiting)
     fields = normalize_llm_fields(sanitized, previous=previous, now=now)
-    fields, origin_rejected = verify_llm_fields(fields, message, previous)
+    fields, origin_rejected = verify_llm_fields(fields, message, previous, awaiting)
     return fields, rejected + origin_rejected
 
 
 _REQUEST_WORDS = re.compile(r"찾아|알려|추천|도와|갈\s*만한|가려|갈래|갈게|가고\s*싶")
+# A value that is only an institution kind or department (``내과``, ``소아과로``)
+# names the destination; ``한빛내과`` still passes as a place.
+_INSTITUTION_ONLY = re.compile(
+    rf"(?:{_INSTITUTION_WORD})(?:으로|로|이요|요|은|는|이|가|을|를|쪽(?:으로)?)?"
+)
 
 
 def _compact(text: str) -> str:
@@ -713,6 +748,8 @@ def verify_llm_origin(
         return None
     if _compact(cleaned) not in _compact(message):
         return None
+    if _INSTITUTION_ONLY.fullmatch(_compact(cleaned)):
+        return None
     if _REQUEST_WORDS.search(cleaned):
         return None
     # ``창원 권역 내에서``: the place names a search scope, not a departure point.
@@ -726,10 +763,25 @@ def verify_llm_origin(
     return cleaned
 
 
+def verify_llm_department(
+    value: Any,
+    message: str,
+    *,
+    origin: str | None,
+    awaiting: Sequence[str] = (),
+) -> bool:
+    """Keep a department only when the message names it (or answers "any")."""
+
+    if value == departments.ANY:
+        return "department" in awaiting and departments.says_any(message)
+    return value in departments.STANDARD and value in departments.mentioned(message, origin)
+
+
 def verify_llm_fields(
     fields: Mapping[str, Any],
     message: str,
     previous: Mapping[str, Any],
+    awaiting: Sequence[str] = (),
 ) -> tuple[dict[str, Any], list[str]]:
     """Return LLM fields that passed verification and the names that were dropped."""
 
@@ -742,6 +794,19 @@ def verify_llm_fields(
             rejected.append("origin_query")
         else:
             verified["origin_query"] = origin
+    if "department" in verified:
+        keep = verify_llm_department(
+            verified["department"],
+            message,
+            origin=verified.get("origin_query"),
+            awaiting=awaiting,
+        )
+        if not keep or verified.get("institution_type") == "pharmacy":
+            verified.pop("department")
+            rejected.append("department")
+        elif verified["department"] != departments.ANY:
+            # A department is a hospital search even if the model left the kind empty.
+            verified["institution_type"] = "hospital"
     return verified, rejected
 
 
@@ -772,6 +837,7 @@ def interpret_llm_turn(
     choice_count: int = 0,
     pending_minutes: Sequence[int] = (),
     has_origin: bool = False,
+    awaiting: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Validate the model's judgment of this turn and return planner-ready values.
 
@@ -783,7 +849,8 @@ def interpret_llm_turn(
     role = raw.get("turn_role")
     role = role if role in TURN_ROLES else "conditions"
     fields, rejected = interpret_llm_output(
-        raw, message, previous=previous, now=now, pending_minutes=pending_minutes
+        raw, message, previous=previous, now=now, pending_minutes=pending_minutes,
+        awaiting=awaiting,
     )
     turn: dict[str, Any] = {
         "role": role,
@@ -791,6 +858,8 @@ def interpret_llm_turn(
         "choices": [],
         "unclear_durations": [],
         "rejected": rejected,
+        # Fields a rule filled because the model's judgment left them empty.
+        "rule_filled": [],
     }
     if role == "select_origin":
         numbers = [
@@ -807,6 +876,14 @@ def interpret_llm_turn(
                 turn["choices"] = []
             else:
                 turn["role"] = "conditions"
+                # Safety net (decision 2026-11-25): with no candidates shown the
+                # model sometimes reads a bare place name (``서대구``) as "pick
+                # number 1" and returns nothing else. Only then, and only while no
+                # origin is known, the bare-place rule fills the origin.
+                place = None if fields or previous.get("origin_query") else _bare_place(message)
+                if place:
+                    fields["origin_query"] = place
+                    turn["rule_filled"] = ["origin_query"]
         else:
             turn["role"] = "conditions"
         if raw.get("selected_choices") and not numbers:

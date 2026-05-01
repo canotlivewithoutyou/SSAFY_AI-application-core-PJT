@@ -40,6 +40,15 @@ class EchoAnalyzer:
         return {"reason": "echo", "origin_place": message}
 
 
+def answer_department(agent, session_id, result, analyzer=None):
+    """Answer the department question with 상관없음 so flows about other fields keep their focus."""
+    if result.get("missing_fields") != ["department"]:
+        return result
+    if isinstance(analyzer, ScriptedAnalyzer):
+        analyzer.turns.insert(0, {"turn_role": "conditions", "department": "any"})
+    return agent.run(session_id=session_id, message="상관없음")
+
+
 class FailingAnalyzer:
     def analyze(self, message, *, previous, now, awaiting=(), dialogue=None):
         raise PermissionError("simulated LLM rejection")
@@ -420,7 +429,7 @@ class PlannerGraphTests(unittest.TestCase):
                     self.settings, registry=registry, analyzer=analyzer, now=lambda: self.now
                 )
                 agent.run(session_id="timeout", message="창원중앙역")
-                result = agent.run(session_id="timeout", message=reply)
+                result = answer_department(agent, "timeout", agent.run(session_id="timeout", message=reply))
                 request = result["parsed_request"]
                 self.assertEqual(request["origin_query"], "창원중앙역")
                 self.assertEqual(request["institution_type"], "hospital")
@@ -467,6 +476,7 @@ class PlannerGraphTests(unittest.TestCase):
                 "창원 권역 내에서 내가 도착했을때 문이열려있는곳을 찾아줘"
             ),
         )
+        result = answer_department(agent, "scope-session", result)
 
         self.assertEqual(result["parsed_request"]["origin_query"], "창원중앙역")
         self.assertEqual(registry.calls["search_place"], 1)
@@ -547,6 +557,7 @@ class PlannerGraphTests(unittest.TestCase):
                     self.assertEqual(registry.calls["search_nearby_institutions"], 0)
                 else:
                     self.assertEqual(request["max_travel_seconds"], travel * 60)
+                    result = answer_department(agent, "times", result)
                     self.assertTrue(result["selected_candidate"])
 
     def test_explained_times_replace_pending_pair(self) -> None:
@@ -554,7 +565,9 @@ class PlannerGraphTests(unittest.TestCase):
         result = agent.run(session_id="correct", message="창원중앙역에서 병원 15분, 30분")
         self.assertIn("30분 뒤 출발해서 차로 최대 15분", result["clarification"])
         self.assertEqual(result["tool_calls"], [])
-        result = agent.run(session_id="correct", message="15분 뒤 출발, 최대 30분")
+        result = answer_department(
+            agent, "correct", agent.run(session_id="correct", message="15분 뒤 출발, 최대 30분")
+        )
         self.assertEqual(result["pending_time_pair"], [])
         self.assertEqual(result["parsed_request"]["max_travel_seconds"], 30 * 60)
         self.assertEqual(result["parsed_request"]["departure_at"], self.now + timedelta(minutes=15))
@@ -611,6 +624,60 @@ class PlannerGraphTests(unittest.TestCase):
         events = list_events(self.settings.database_path, session_id="echo-session")
         analysis = next(event for event in events if event["event_type"] == "llm.decision")
         self.assertEqual(analysis["payload"]["llm_rejected_fields"], ["origin_query"])
+
+    def test_bare_place_misread_as_a_pick_still_searches_the_place(self) -> None:
+        registry = FakeRegistry()
+        bus = EventBus()
+        subscribe_logging_agent(bus, self.settings.database_path)
+        analyzer = ScriptedAnalyzer({"turn_role": "select_origin", "selected_choices": [1]})
+        agent = PlannerAgent(
+            self.settings, registry=registry, analyzer=analyzer, now=lambda: self.now, publisher=bus
+        )
+        result = agent.run(session_id="bare-session", message="판교역")
+
+        self.assertEqual(result["parsed_request"]["origin_query"], "판교역")
+        self.assertEqual(registry.calls["search_place"], 1)
+        events = list_events(self.settings.database_path, session_id="bare-session")
+        analysis = next(event for event in events if event["event_type"] == "llm.decision")
+        self.assertEqual(analysis["payload"]["rule_filled_fields"], ["origin_query"])
+        self.assertEqual(analysis["payload"]["llm_rejected_fields"], ["selected_choices"])
+
+    def test_department_follow_up_keeps_the_resolved_origin(self) -> None:
+        # Session 93d5ce22: after a result, "일단 내과로 찾아줘" came back with
+        # 내과 as the origin and a stray candidate number.
+        registry = PlacesRegistry()
+        bus = EventBus()
+        subscribe_logging_agent(bus, self.settings.database_path)
+        analyzer = ScriptedAnalyzer(
+            conditions(
+                origin_place="창원중앙역",
+                institution_type="hospital",
+                departure={"kind": "now"},
+                travel_limit={"kind": "minutes", "minutes": 30},
+            ),
+            {
+                "turn_role": "select_origin",
+                "selected_choices": [1],
+                "origin_place": "내과",
+                "institution_type": "hospital",
+            },
+        )
+        agent = PlannerAgent(
+            self.settings, registry=registry, analyzer=analyzer, now=lambda: self.now, publisher=bus
+        )
+        agent.run(session_id="dept-session", message="창원중앙역에서 병원 30분 안에")
+
+        result = agent.run(session_id="dept-session", message="일단 내과로 찾아줘")
+
+        request = result["parsed_request"]
+        self.assertEqual(request["origin_query"], "창원중앙역")
+        self.assertEqual(request["origin_longitude"], 128.69)
+        self.assertEqual(request["max_travel_seconds"], 1800)
+        self.assertEqual(registry.queries, ["창원중앙역"])
+        events = list_events(self.settings.database_path, session_id="dept-session")
+        # list_events returns the newest event first.
+        analysis = next(event for event in events if event["event_type"] == "llm.decision")
+        self.assertIn("origin_query", analysis["payload"]["llm_rejected_fields"])
 
 
 ROBOT_LAND = [
@@ -749,7 +816,9 @@ class ConversationTurnTests(unittest.TestCase):
         )
         agent = self.agent(analyzer)
         agent.run(session_id="s", message="창원중앙역")
-        result = agent.run(session_id="s", message="병원으로, 최대 20분, 20분 뒤 출발")
+        result = answer_department(
+            agent, "s", agent.run(session_id="s", message="병원으로, 최대 20분, 20분 뒤 출발"), analyzer
+        )
 
         request = result["parsed_request"]
         self.assertEqual(request["origin_name"], "창원중앙역")
@@ -795,6 +864,7 @@ class ConversationTurnTests(unittest.TestCase):
                     self.assertEqual(self.registry.calls["search_nearby_institutions"], 0)
                 else:
                     self.assertEqual(request["max_travel_seconds"], travel * 60)
+                    result = answer_department(agent, "s", result, analyzer)
                     self.assertTrue(result["selected_candidate"])
                 self.assertEqual(self.registry.calls["search_place"], 1)
 
@@ -870,11 +940,140 @@ class ConversationTurnTests(unittest.TestCase):
         )
         agent = self.agent(analyzer)
         agent.run(session_id="s", message="창원중앙역에서 약국 20분 이내")
-        agent.run(session_id="s", message="병원으로 바꿔줘")
+        answer_department(agent, "s", agent.run(session_id="s", message="병원으로 바꿔줘"), analyzer)
         result = agent.run(session_id="s", message="10분 뒤 출발하면?")
         self.assertEqual(self.registry.calls["search_place"], 1)
         self.assertEqual(result["parsed_request"]["institution_type"], "hospital")
         self.assertTrue(result["selected_candidate"])
+
+
+class DepartmentRegistry(FakeRegistry):
+    """Hospitals with NMC-style departments, hours and per-place drive times.
+
+    ``places`` maps an id to (departments, duty_div_name, lat_offset, close_hhmm, route_seconds);
+    route_seconds None means the route lookup fails.
+    """
+
+    ORIGIN = (127.1111, 37.3947)
+
+    def __init__(self, places):
+        super().__init__()
+        self.places = places
+
+    def _coords(self, place_id):
+        index = list(self.places).index(place_id) + 1
+        return self.ORIGIN[0] + index / 1000, self.ORIGIN[1] + self.places[place_id][2]
+
+    def invoke(self, name, arguments):
+        if name == "search_nearby_institutions":
+            self.calls[name] += 1
+            candidates = []
+            for place_id, (_, kind, *_rest) in self.places.items():
+                longitude, latitude = self._coords(place_id)
+                candidates.append({
+                    "institution_id": place_id, "institution_type": "hospital", "name": f"{place_id}의원",
+                    "address": "경기 성남시 테스트로", "longitude": longitude, "latitude": latitude,
+                    "duty_div_name": kind,
+                })
+            return success({"candidates": candidates})
+        if name == "get_institution_detail":
+            self.calls[name] += 1
+            place_id = arguments["institution_id"]
+            offered, _, _, close_at, _ = self.places[place_id]
+            longitude, latitude = self._coords(place_id)
+            return success({
+                "institution_id": place_id, "name": f"{place_id}의원", "address": "경기 성남시 테스트로",
+                "longitude": longitude, "latitude": latitude, "hours_status": "confirmed",
+                "opening_intervals": [{"start": "2026-11-19T09:00:00+09:00", "end": f"2026-11-19T{close_at}:00+09:00"}],
+                "departments": offered,
+            })
+        if name == "get_driving_route":
+            self.calls[name] += 1
+            place_id = next(
+                key for key in self.places if self._coords(key)[0] == arguments["destination"]["longitude"]
+            )
+            seconds = self.places[place_id][4]
+            if seconds is None:
+                return failure("ROUTE_UNAVAILABLE", "경로를 확인할 수 없습니다.")
+            return success({"mode": "now", "duration_seconds": seconds, "departure_at": arguments["departure_at"]})
+        return super().invoke(name, arguments)
+
+
+class DepartmentFlowTests(unittest.TestCase):
+    """Decision 2026-11-25: ask the department last, with buttons built from reachable, open hospitals."""
+
+    PLACES = {
+        "H1": (["가정의학과", "내과"], "의원", 0.001, "23:00", 300),
+        "H2": (["구강내과", "치주과"], "치과의원", 0.002, "23:00", 400),
+        "H3": (None, "의원", 0.003, "23:00", 200),             # departments unknown
+        "H4": (["피부과"], "의원", 0.004, "20:00", 200),        # already closed
+        "H5": (["내과"], "의원", 1.0, "23:00", 200),            # ~110 km away
+        "H6": (["소아청소년과", "내과"], "의원", 0.005, "23:00", None),  # route fails
+        "H7": (["이비인후과"], "의원", 0.006, "23:00", 2000),   # over the limit
+    }
+
+    def setUp(self) -> None:
+        self.settings = replace(get_settings(), openai_api_key="", openai_model="", replan_limit=5)
+        self.now = datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL)
+
+    def agent(self, registry, analyzer=None):
+        return PlannerAgent(self.settings, registry=registry, analyzer=analyzer, now=lambda: self.now)
+
+    def test_buttons_list_only_reachable_open_departments(self) -> None:
+        registry = DepartmentRegistry(self.PLACES)
+        agent = self.agent(registry)
+        asked = agent.run(session_id="d", message="판교역에서 병원 30분 안에")
+
+        self.assertEqual(asked["missing_fields"], ["department"])
+        self.assertEqual(
+            [reply["value"] for reply in asked["quick_replies"]], ["내과", "가정의학과", "치과", "상관없음"]
+        )
+        self.assertEqual(asked["quick_replies"][0]["label"], "내과 · 5분")
+        # Few places look reachable, so every one of them is routed (H1, H2, H6, H7).
+        self.assertEqual(registry.calls["get_driving_route"], 4)
+        self.assertNotIn("H5", str(asked["tool_calls"]))
+
+        result = agent.run(session_id="d", message="치과")
+
+        self.assertEqual(result["parsed_request"]["department"], "치과")
+        self.assertEqual(result["selected_candidate"]["institution_id"], "H2")
+        # H1 was skipped for its departments without spending the replan budget.
+        self.assertEqual(result["replan_count"], 0)
+        self.assertIn("진료과: 치과", result["final_answer"])
+
+    def test_any_department_answer_searches_without_filter(self) -> None:
+        agent = self.agent(DepartmentRegistry(self.PLACES))
+        agent.run(session_id="any", message="판교역에서 병원 30분 안에")
+        result = agent.run(session_id="any", message="상관없음")
+
+        self.assertEqual(result["parsed_request"]["department"], "any")
+        self.assertEqual(result["selected_candidate"]["institution_id"], "H1")
+        self.assertIn("진료과목: 가정의학과, 내과", result["final_answer"])
+
+    def test_many_reachable_places_route_only_the_nearest_per_department(self) -> None:
+        places = {f"N{i}": (["내과"], "의원", i / 1000, "23:00", 300) for i in range(1, 9)}
+        registry = DepartmentRegistry(places)
+        asked = self.agent(registry).run(session_id="many", message="판교역에서 병원 30분 안에")
+
+        self.assertEqual([reply["value"] for reply in asked["quick_replies"]], ["내과", "상관없음"])
+        self.assertEqual(registry.calls["get_institution_detail"], 8)
+        self.assertEqual(registry.calls["get_driving_route"], 1)
+
+    def test_department_named_up_front_skips_the_question(self) -> None:
+        registry = DepartmentRegistry(self.PLACES)
+        result = self.agent(registry).run(session_id="eye", message="판교역에서 안과 30분 안에")
+
+        self.assertEqual(result["parsed_request"]["department"], "안과")
+        self.assertEqual(result["quick_replies"], [])
+        self.assertFalse(result["selected_candidate"])
+        self.assertIn("안과 진료가 확인되는 기관이 더 없습니다", result["stop_reason"])
+        self.assertEqual(result["replan_count"], 0)
+
+    def test_travel_question_offers_buttons(self) -> None:
+        result = self.agent(DepartmentRegistry(self.PLACES)).run(session_id="t", message="판교역에서 병원")
+
+        self.assertIn("max_travel_seconds", result["missing_fields"])
+        self.assertEqual([reply["label"] for reply in result["quick_replies"]], ["15분", "30분", "1시간", "상관없음"])
 
 
 if __name__ == "__main__":

@@ -16,6 +16,8 @@ class PlannerRequest(TypedDict, total=False):
     departure_rolled_over: bool
     max_travel_seconds: int
     is_public_holiday: bool
+    # Standard department name (departments.STANDARD) or "any"; hospitals only.
+    department: str
 
 
 class PlannerState(TypedDict, total=False):
@@ -44,6 +46,8 @@ class PlannerState(TypedDict, total=False):
     tool_calls: list[str]
     events: list[dict[str, Any]]
     clarification: str
+    # Answer buttons for this turn's question: [{"label": ..., "value": ...}].
+    quick_replies: list[dict[str, str]]
     stop_reason: str
     final_answer: str
     error: str

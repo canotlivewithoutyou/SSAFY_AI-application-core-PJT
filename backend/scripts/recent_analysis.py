@@ -85,6 +85,8 @@ def main() -> int:
                     print(f"            LLM 실패={payload['llm_error_type']}")
                 if payload.get("llm_rejected_fields"):
                     print(f"            LLM 값 버림={payload['llm_rejected_fields']}")
+                if payload.get("rule_filled_fields"):
+                    print(f"            규칙 보완={payload['rule_filled_fields']}")
             elif event_type == "plan.created":
                 print(f"   계획     빠진 조건={payload.get('missing_fields')}")
             elif event_type == "tool.responded" and not payload.get("ok"):

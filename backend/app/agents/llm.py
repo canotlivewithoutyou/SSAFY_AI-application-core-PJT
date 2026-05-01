@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from ..config import Settings
 from ..tools import ToolRegistry
+from .departments import ANY, STANDARD
 
 
 FIELD_LABELS = {
@@ -17,7 +18,10 @@ FIELD_LABELS = {
     "institution_type": "기관 종류(병원 또는 약국)",
     "departure_at": "출발 날짜와 시각",
     "max_travel_seconds": "최대 이동시간",
+    "department": "진료과",
 }
+
+Department = Literal[STANDARD + (ANY,)]  # type: ignore[valid-type]
 
 
 class DepartureSpec(BaseModel):
@@ -87,12 +91,22 @@ class RequestAnalysis(BaseModel):
             "사용자가 이번 메시지에서 새로 말한 출발 장소 이름만. 메시지에 쓰인 그대로 복사. "
             "'에서', 시간, 기관 종류, 이동시간, 요청 문장은 넣지 않는다. "
             "집·회사·여기처럼 위치를 특정할 수 없는 말이나 '창원 권역 내'처럼 범위를 뜻하는 말은 출발지가 아니다. "
+            "병원·약국이나 내과·치과 같은 기관 종류·진료과명만으로는 출발지가 아니다. "
             "이번 메시지에 출발지가 없으면 null"
         ),
     )
     institution_type: Literal["hospital", "pharmacy"] | None = Field(
         default=None,
         description="찾는 목적지 종류. 진료과·응급실은 hospital, 약 사러·처방약은 pharmacy. 'A 말고 B'면 B",
+    )
+    department: Department | None = Field(  # type: ignore[valid-type]
+        default=None,
+        description=(
+            "이번 메시지에서 말한 병원 진료과의 표준 이름. 소아과 → 소아청소년과, 비뇨기과 → 비뇨의학과, "
+            "정신과 → 정신건강의학과, 치과 세부과목은 치과, 한방은 한의원. 'A 말고 B'면 B. "
+            "아직 확인 중인 항목이 진료과이고 상관없다고 답했을 때만 any. "
+            "이동시간이 상관없다는 말은 any가 아니다. 진료과를 말하지 않았으면 null"
+        ),
     )
     departure: DepartureSpec | None = Field(
         default=None, description="이번 메시지에서 출발 시점을 말했을 때만"
@@ -127,6 +141,8 @@ ANALYSIS_INSTRUCTIONS = """\
 - 직전에 출발지 후보를 보여줬고 사용자가 그중 하나를 이름 일부, 지역, 번호로 가리키면 select_origin이다.
   후보 주소의 시·군·구와 사용자가 말한 지역을 비교한다. 해당 후보가 여러 곳이면 모두 적는다.
   이때 origin_place는 null이다. 후보에 없는 다른 장소를 말하면 conditions로 origin_place를 적는다.
+- '직전에 보여준 출발지 후보'가 프롬프트에 없으면 select_origin을 쓰지 않는다. selected_choices는 빈 목록이다.
+  이때 장소 이름 하나만 보낸 메시지는 그 장소를 origin_place에 적는 conditions다.
 - 출발지를 바꾸겠다는 뜻만 있고 새 장소가 없으면 reset_origin, origin_place는 null.
   새 장소까지 말했으면 conditions로 그 장소를 origin_place에 적는다.
 - 분 단위 시간이 이동시간 상한인지 출발까지 남은 시간인지 메시지와 직전 질문으로 가릴 수 없으면 unclear_time이다.
@@ -134,25 +150,37 @@ ANALYSIS_INSTRUCTIONS = """\
   직전 질문이 시간의 뜻을 물었고 사용자가 '둘 다', '출발만', '이동시간이야'처럼 답하면 그 답에 맞춰
   travel_limit과 departure(relative)를 채우고 conditions로 둔다.
 - 한 메시지에 여러 조건이 섞여 있으면 모두 추출한다.
+- 이미 결과를 안내한 뒤 조건 하나만 바꾸는 말은 conditions이고, 바뀐 항목만 적는다.
+  보여준 출발지 후보가 없으면 select_origin이 아니다.
 
 추출 규칙
 - 메시지에 없는 값은 만들지 않는다. 이미 정한 조건을 다시 적지 않는다. 바뀌지 않은 항목은 null.
 - 출발지를 바꿔도 기관 종류·시각·이동시간은 다시 적지 않는다. 코드가 기존 값을 유지한다.
+- 진료과를 말하면 department에 표준 이름을 적고 institution_type은 hospital이다.
+- '이동시간은 상관없다'처럼 시간·거리에 대한 '상관없다'는 travel_limit no_limit이다.
+  department any는 아직 확인 중인 항목에 진료과가 있고 그 질문에 상관없다고 답했을 때만 쓴다.
 - 날짜와 시각을 계산하지 않는다. 사용자가 말한 시·분·날짜 단어만 구성요소로 적는다.
 - 직전 질문이 한 항목만 물었고 사용자가 짧게 답하면 그 항목으로 해석한다.
 
 예시 (실제 검증 문장과 다른 문장)
+- 보여준 후보 없음 / '광주송정역' → conditions, origin_place '광주송정역', selected_choices []
 - 후보: 1번 해운대해수욕장(부산 해운대구), 2번 해운대온천(경북 울진군) / 메시지 '부산이요' → select_origin [1]
 - 후보: 1번 중앙공원(대전 서구), 2번 중앙공원(대전 유성구), 3번 중앙공원(광주 서구) / '대전' → select_origin [1, 2]
 - 정한 출발지 있음 / '아까 그 역은 빼고 출발 장소 새로 할게' → reset_origin
 - 정한 출발지 있음 / '출발은 수원역으로 바꿀래' → conditions, origin_place '수원역'
 - 직전 질문: 이동시간 상한과 출발 시각 / '15분 15분' → unclear_time [15, 15]
 - 직전 질문: '최대 15분이라는 뜻인가요, 15분 뒤 출발한다는 뜻인가요, 아니면 둘 다인가요?' / '둘 다' → travel_limit 15, departure relative 15
+- 정한 조건과 안내한 결과 있음 / '그럼 안과로 다시 볼래' → conditions, hospital, department 안과, origin_place null
+- 확인 중인 항목: 진료과 / '과는 아무거나 좋아' → conditions, department any, travel_limit null
+- 정한 조건과 안내한 결과 있음 / '이동은 40분까지 괜찮아' → conditions, minutes 40만
 - '김포공항에서 새벽 1시 40분에 약국 25분 이내' → origin_place '김포공항', pharmacy, clock hour 1 minute 40 am_pm_stated true, minutes 25
 """
 
 
-CONTEXT_FIELDS = ("origin_query", "origin_name", "origin_address", "institution_type", "departure_at", "max_travel_seconds")
+CONTEXT_FIELDS = (
+    "origin_query", "origin_name", "origin_address", "institution_type", "department",
+    "departure_at", "max_travel_seconds",
+)
 
 
 class OpenAIAnalyzer:

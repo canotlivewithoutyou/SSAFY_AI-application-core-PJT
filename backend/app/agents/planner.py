@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -17,6 +18,7 @@ from ..config import Settings
 from ..events import EventBus, EventPublisher, EventType, ExecutionEvent
 from ..services.availability import OpeningInterval, evaluate_visit
 from ..tools import ToolRegistry, ToolResult, build_registry
+from . import departments
 from .llm import Analyzer, OpenAIAnalyzer
 from .parsing import (
     MAX_TRAVEL_MINUTES,
@@ -43,6 +45,23 @@ MISSING_LABELS = {
     "max_travel_seconds": "최대 이동시간",
 }
 ORIGIN_DETAILS = ("origin_longitude", "origin_latitude", "origin_name", "origin_address", "origin_place_id")
+
+# Department buttons (decision 2026-11-25). Straight-line distance at this
+# speed is a lower bound of the drive, so it only rules out places that cannot
+# be reached; the buttons are confirmed with real routes.
+ASSUMED_SPEED_KMH = 60
+# Up to this many reachable-looking places, route all of them; above it, route
+# only the nearest place per department (and the next one if that fails).
+ROUTE_ALL_THRESHOLD = 5
+ROUTE_TRIES_PER_DEPARTMENT = 2
+MAX_DEPARTMENT_BUTTONS = 8
+TRAVEL_REPLIES = [
+    {"label": "15분", "value": "최대 15분"},
+    {"label": "30분", "value": "최대 30분"},
+    {"label": "1시간", "value": "최대 1시간"},
+    {"label": "상관없음", "value": "이동시간은 상관없음"},
+]
+ANY_DEPARTMENT_REPLY = {"label": "상관없음", "value": "상관없음"}
 
 
 def _datetime(value: Any) -> datetime | None:
@@ -73,10 +92,25 @@ def _candidate_basis(request: Mapping[str, Any]) -> str:
             "longitude": request.get("origin_longitude"),
             "latitude": request.get("origin_latitude"),
             "institution_type": request.get("institution_type"),
+            "department": request.get("department"),
         },
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+def _needs_department(request: Mapping[str, Any]) -> bool:
+    return request.get("institution_type") == "hospital" and not request.get("department")
+
+
+def _straight_km(request: Mapping[str, Any], place: Mapping[str, Any]) -> float | None:
+    try:
+        lon1, lat1 = math.radians(request["origin_longitude"]), math.radians(request["origin_latitude"])
+        lon2, lat2 = math.radians(place["longitude"]), math.radians(place["latitude"])
+    except (KeyError, TypeError):
+        return None
+    a = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 6371.0 * 2 * math.asin(math.sqrt(a))
 
 
 def _missing_fields(request: Mapping[str, Any]) -> list[str]:
@@ -399,6 +433,7 @@ class PlannerAgent:
                     choice_count=len(choices),
                     pending_minutes=pending,
                     has_origin=has_origin,
+                    awaiting=list(state.get("missing_fields") or []),
                 )
                 analysis_source = "llm"
                 raw_reason = str(raw_analysis.get("reason") or "")
@@ -450,6 +485,9 @@ class PlannerAgent:
             for key in ORIGIN_DETAILS:
                 merged.pop(key, None)
         merged.update(fields)
+        if merged.get("institution_type") == "pharmacy":
+            # Departments only filter hospitals; a pharmacy search drops it.
+            merged.pop("department", None)
         if selected:
             merged["origin_query"] = selected["name"]
             _set_origin(merged, selected)
@@ -496,6 +534,7 @@ class PlannerAgent:
             "tool_cache": dict(state.get("tool_cache") or {}),
             "tool_calls": [],
             "clarification": clarification,
+            "quick_replies": [],
             "stop_reason": "",
             "final_answer": "",
             "error": "",
@@ -519,6 +558,7 @@ class PlannerAgent:
                 "llm_error_type": analysis_error,
                 # Field names only; the rejected values may echo user text.
                 "llm_rejected_fields": turn["rejected"],
+                "rule_filled_fields": turn.get("rule_filled", []),
             },
         )
         return update
@@ -608,6 +648,134 @@ class PlannerAgent:
             duration_ms=duration_ms,
         )
         return result
+
+    @staticmethod
+    def _detail_arguments(request: Mapping[str, Any], candidate: Mapping[str, Any]) -> dict[str, Any]:
+        departure = _datetime(request.get("departure_at"))
+        arguments: dict[str, Any] = {
+            "institution_id": candidate["institution_id"],
+            "institution_type": request["institution_type"],
+            "visit_date": departure.date().isoformat() if departure else "",
+        }
+        if request.get("is_public_holiday") is not None:
+            arguments["is_public_holiday"] = request["is_public_holiday"]
+        return arguments
+
+    def _route_arguments(
+        self, request: Mapping[str, Any], candidate: Mapping[str, Any], detail: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        departure = _datetime(request.get("departure_at"))
+        return {
+            "origin": {
+                "longitude": request["origin_longitude"],
+                "latitude": request["origin_latitude"],
+            },
+            "destination": {
+                "longitude": detail.get("longitude") or candidate.get("longitude"),
+                "latitude": detail.get("latitude") or candidate.get("latitude"),
+            },
+            "departure_at": departure.isoformat() if departure else "",
+        }
+
+    def _ask_department(
+        self,
+        state: PlannerState,
+        request: Mapping[str, Any],
+        candidates: list[dict[str, Any]],
+        cache: dict[str, dict[str, Any]],
+        calls: list[str],
+    ) -> dict[str, Any]:
+        """Offer the departments a reachable, open hospital has, as answer buttons.
+
+        1. Drop places too far even in a straight line at ASSUMED_SPEED_KMH.
+        2. Read each remaining detail (departments and hours) and keep places
+           open on arrival under that straight-line estimate.
+        3. Confirm with real routes: all places when few, otherwise the nearest
+           one or two per department. A hospital serving several departments
+           is routed once (Tool cache).
+        """
+
+        departure = _datetime(request.get("departure_at"))
+        limit = int(request["max_travel_seconds"])
+        reach_km = limit / 3600 * ASSUMED_SPEED_KMH
+        estimated: list[tuple[float, dict[str, Any], dict[str, Any], set[str]]] = []
+        for candidate in candidates:
+            distance = _straight_km(request, candidate)
+            if distance is None or distance > reach_km:
+                continue
+            detail_result = self._invoke_tool(
+                state, "get_institution_detail", self._detail_arguments(request, candidate), cache, calls
+            )
+            if not detail_result.ok:
+                continue
+            detail = detail_result.data or {}
+            offered = departments.offered(detail.get("departments"), candidate.get("duty_div_name"))
+            if not offered:
+                # Unknown departments are left out of the buttons; "상관없음" still finds them.
+                continue
+            guess = evaluate_visit(
+                departure_at=departure,
+                travel_duration_seconds=int(distance / ASSUMED_SPEED_KMH * 3600),
+                max_travel_seconds=limit,
+                opening_intervals=self._opening_intervals(detail),
+            )
+            if guess.eligible:
+                estimated.append((distance, candidate, detail, offered))
+
+        estimated.sort(key=lambda item: item[0])
+        tries = len(estimated) if len(estimated) <= ROUTE_ALL_THRESHOLD else ROUTE_TRIES_PER_DEPARTMENT
+        options: dict[str, int] = {}
+        for name in departments.ordered(name for *_, offered in estimated for name in offered):
+            serving = [item for item in estimated if name in item[3]][:tries]
+            for _, candidate, detail, _ in serving:
+                route_result = self._invoke_tool(
+                    state, "get_driving_route", self._route_arguments(request, candidate, detail), cache, calls
+                )
+                if not route_result.ok:
+                    continue
+                duration = (route_result.data or {}).get("duration_seconds")
+                decision = evaluate_visit(
+                    departure_at=departure,
+                    travel_duration_seconds=duration,
+                    max_travel_seconds=limit,
+                    opening_intervals=self._opening_intervals(detail),
+                )
+                if decision.eligible and duration is not None:
+                    options[name] = min(options.get(name, duration), int(duration))
+                    break
+
+        ranked = sorted(options.items(), key=lambda item: item[1])[:MAX_DEPARTMENT_BUTTONS]
+        replies = [
+            {"label": f"{name} · {_format_seconds(seconds)}", "value": name}
+            for name, seconds in ranked
+        ] + [ANY_DEPARTMENT_REPLY]
+        if ranked:
+            listed = ", ".join(f"{name}({_format_seconds(seconds)})" for name, seconds in ranked)
+            question = (
+                "어느 진료과를 찾으세요? 지금 조건으로 문 연 곳에 갈 수 있는 진료과예요: "
+                f"{listed}. 진료과가 상관없으면 '상관없음'을 골라 주세요."
+            )
+        else:
+            question = (
+                "지금 조건으로 진료과가 확인되는 병원을 찾지 못했어요. "
+                "원하는 진료과를 직접 알려 주시거나 '상관없음'을 골라 주세요."
+            )
+        self._log(
+            state,
+            event_type=EventType.PLAN_CREATED,
+            stage="execute_tools",
+            payload={
+                "steps": ["department_options"],
+                "estimated_candidates": len(estimated),
+                "route_all": len(estimated) <= ROUTE_ALL_THRESHOLD,
+                "departments": [name for name, _ in ranked],
+            },
+        )
+        return {
+            "missing_fields": ["department"],
+            "clarification": question,
+            "quick_replies": replies,
+        }
 
     def _execute_tools(self, state: PlannerState) -> dict[str, Any]:
         if state.get("clarification"):
@@ -701,6 +869,8 @@ class PlannerAgent:
                     "tool_calls": calls,
                 }
             )
+            if [field for field in missing if field != "departure_at"] == ["max_travel_seconds"]:
+                update["quick_replies"] = TRAVEL_REPLIES
             return update
 
         candidates = list(state.get("candidates") or [])
@@ -731,40 +901,75 @@ class PlannerAgent:
             candidates = list((nearby_result.data or {}).get("candidates") or [])
             update.update({"candidates": candidates, "candidate_basis": basis})
 
-        visited = set(state.get("visited_institution_ids") or [])
-        candidate = next(
-            (
-                item
-                for item in candidates
-                if str(item.get("institution_id") or "") not in visited
-            ),
-            None,
-        )
-        if candidate is None:
-            update.update(
-                {
-                    "stop_reason": "확인할 수 있는 새 후보가 남아 있지 않습니다.",
-                    "tool_cache": cache,
-                    "tool_calls": calls,
-                }
-            )
+        if _needs_department(request):
+            update.update(self._ask_department(state, request, candidates, cache, calls))
+            update.update({"tool_cache": cache, "tool_calls": calls})
             return update
 
-        departure = _datetime(request.get("departure_at"))
-        detail_arguments: dict[str, Any] = {
-            "institution_id": candidate["institution_id"],
-            "institution_type": request["institution_type"],
-            "visit_date": departure.date().isoformat() if departure else "",
-        }
-        if request.get("is_public_holiday") is not None:
-            detail_arguments["is_public_holiday"] = request["is_public_holiday"]
-        detail_result = self._invoke_tool(
-            state,
-            "get_institution_detail",
-            detail_arguments,
-            cache,
-            calls,
-        )
+        visited = set(state.get("visited_institution_ids") or [])
+        department = request.get("department")
+        skipped = 0
+        while True:
+            candidate = next(
+                (
+                    item
+                    for item in candidates
+                    if str(item.get("institution_id") or "") not in visited
+                ),
+                None,
+            )
+            if candidate is None:
+                stop_reason = "확인할 수 있는 새 후보가 남아 있지 않습니다."
+                if skipped:
+                    stop_reason = (
+                        f"주변 후보 중 {department} 진료가 확인되는 기관이 더 없습니다"
+                        f"(진료과가 달라 {skipped}곳 제외)."
+                    )
+                update.update(
+                    {
+                        "stop_reason": stop_reason,
+                        "visited_institution_ids": sorted(visited),
+                        "tool_cache": cache,
+                        "tool_calls": calls,
+                    }
+                )
+                return update
+            detail_result = self._invoke_tool(
+                state, "get_institution_detail", self._detail_arguments(request, candidate), cache, calls
+            )
+            if (
+                department
+                and department != departments.ANY
+                and detail_result.ok
+                and not departments.offers(
+                    department,
+                    (detail_result.data or {}).get("departments"),
+                    candidate.get("duty_div_name"),
+                )
+            ):
+                # A department mismatch is not a failed visit: skip it without
+                # spending the replan budget. Unknown departments are skipped too.
+                institution_id = str(candidate.get("institution_id") or "")
+                visited.add(institution_id)
+                skipped += 1
+                self._log(
+                    state,
+                    event_type=EventType.CANDIDATE_EXCLUDED,
+                    stage="execute_tools",
+                    payload={
+                        "institution_id": institution_id,
+                        "name": candidate.get("name"),
+                        "code": "DEPARTMENT_MISMATCH",
+                        "reason": f"{department} 진료가 확인되지 않습니다.",
+                        "attempt": int(state.get("replan_count") or 0),
+                        "will_replan": False,
+                    },
+                )
+                continue
+            break
+        if skipped:
+            update["visited_institution_ids"] = sorted(visited)
+
         update.update(
             {
                 "current_candidate": candidate,
@@ -776,23 +981,10 @@ class PlannerAgent:
         if not detail_result.ok:
             return update
 
-        detail = detail_result.data or {}
-        destination_longitude = detail.get("longitude") or candidate.get("longitude")
-        destination_latitude = detail.get("latitude") or candidate.get("latitude")
         route_result = self._invoke_tool(
             state,
             "get_driving_route",
-            {
-                "origin": {
-                    "longitude": request["origin_longitude"],
-                    "latitude": request["origin_latitude"],
-                },
-                "destination": {
-                    "longitude": destination_longitude,
-                    "latitude": destination_latitude,
-                },
-                "departure_at": departure.isoformat() if departure else "",
-            },
+            self._route_arguments(request, candidate, detail_result.data or {}),
             cache,
             calls,
         )
@@ -1010,6 +1202,15 @@ class PlannerAgent:
                 f"적용 운영시간: {hours}",
                 f"선택 근거: {selected.get('selection_reason')}",
             ]
+            department = (state.get("parsed_request") or {}).get("department")
+            if selected.get("institution_type") == "hospital" and department:
+                offered = selected.get("departments")
+                if department != departments.ANY:
+                    lines.append(f"진료과: {department} (공공데이터 진료과목 기준)")
+                elif offered:
+                    lines.append(f"진료과목: {', '.join(offered)}")
+                else:
+                    lines.append("진료과목: 확인 필요")
             exclusions = state.get("exclusions") or []
             if exclusions:
                 lines.append("제외 후보: " + "; ".join(

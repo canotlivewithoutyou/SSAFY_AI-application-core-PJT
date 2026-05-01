@@ -41,7 +41,7 @@ from backend.app.config import PROJECT_ROOT, get_settings
 
 
 CASES_PATH = Path(__file__).with_name("eval_cases.json")
-FIELDS = ("origin", "type", "departure", "travel", "holiday")
+FIELDS = ("origin", "type", "departure", "travel", "holiday", "department")
 
 
 class _NoTools:
@@ -101,6 +101,7 @@ def _actual(parsed: dict[str, Any], now: datetime) -> dict[str, Any]:
         "departure": _departure_label(parsed.get("departure_at"), now),
         "travel": seconds // 60 if isinstance(seconds, int) else None,
         "holiday": parsed.get("is_public_holiday"),
+        "department": parsed.get("department"),
     }
 
 
@@ -145,8 +146,11 @@ def _analyze_llm_only(
         previous=previous,
         now=now,
         pending_minutes=list(case.get("pending_durations") or []),
+        awaiting=list(case.get("awaiting") or []),
     )
     merged = {**previous, **fields}
+    if merged.get("institution_type") == "pharmacy":
+        merged.pop("department", None)
     # Same current-time default the planner applies when only the time is missing.
     if (
         merged.get("departure_at") is None
