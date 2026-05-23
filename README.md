@@ -62,7 +62,7 @@ flowchart LR
 | 도착 시각 기반 방문 가능 판정 | ✅ | 이동시간 상한, 마감 정각 제외, 자정을 넘는 운영 구간 처리 |
 | SQLite 방문 계획 관리 | ✅ | 생성·목록·상세·수정·삭제 및 같은 날짜의 시간 중복 경고 |
 | 실행 이벤트·로그 관리 | ✅ | 이벤트 발행자와 Logging Agent 구독자 분리, 세션·요청별 실행 순서 조회, 삭제, 비밀값 마스킹 |
-| 외부 API Tool 4종 | ✅ | 장소 검색, 주변 기관, `hpid` 상세, 현재·미래 자동차 길찾기 |
+| 외부 API Tool 6종 | ✅ | 장소 검색, 주변 기관, `hpid` 상세, 현재·미래·다중 목적지 자동차 길찾기, 도보 경로(TMAP, 선택 설정 `TMAP_APP_KEY`) |
 | LangGraph 추천 Agent | ✅ | 요청 분석, 조건 판정, 후보 재탐색, 상한 종료, Memory와 캐시 |
 | 반응형 웹 앱 | ✅ | 랜딩, 대화형 검색, 실제 이벤트 기반 진행 단계, 추천 결과, 실행 흐름(Tool 실패·제외·재계획 위치), 방문 계획 화면 |
 | 추천 결과 저장·계획 관리 UI | ✅ | 결과 저장, 날짜별 목록, 상세, 출발 시각·기관명·근거 수정, 삭제 |
@@ -108,7 +108,7 @@ flowchart LR
 | Database | SQLite |
 | Frontend | HTML, CSS, Vanilla JavaScript |
 | Test | Python `unittest` |
-| External API | Kakao Local, Kakao Mobility, 국립중앙의료원·공공데이터포털 |
+| External API | Kakao Local, Kakao Mobility, TMAP 보행자 경로(SK OPEN API), 국립중앙의료원·공공데이터포털 |
 
 ## 프로젝트 구조
 

@@ -39,10 +39,10 @@ API는 목적별로 경로를 나눕니다: `system`(상태·메타), `chat`(대
 
 ```json
 { "status": "ok", "environment": "local", "database": "ready",
-  "integrations": { "llm": true, "kakao": true, "medical_data": true } }
+  "integrations": { "llm": true, "kakao": true, "medical_data": true, "walking_route": true } }
 ```
 
-`integrations`는 키가 설정됐는지 여부만 돌려주고, 키 값은 돌려주지 않습니다.
+`integrations`는 키가 설정됐는지 여부만 돌려주고, 키 값은 돌려주지 않습니다. `walking_route`(`TMAP_APP_KEY`)는 선택 설정이라 없어도 `setup_required`가 되지 않고, 자차로만 안내합니다.
 
 ### GET `/meta/tools`
 
@@ -71,7 +71,7 @@ API는 목적별로 경로를 나눕니다: `system`(상태·메타), `chat`(대
 | `request_id` | string | 이번 요청의 실행 ID. 실행 로그 조회에 사용 |
 | `status` | `completed` \| `needs_input` \| `setup_required` \| `failed` | 처리 결과 |
 | `answer` | string | 최종 응답 문장 (추천 근거, 제외 사유, 의료 안내 포함) |
-| `quick_replies` | `{label, value}[]` | `needs_input`일 때 답으로 고를 버튼. 진료과 질문(갈 수 있는 진료과 + `상관없음`)과 이동시간 질문(15분·30분·1시간·상관없음)에서 채움. 버튼을 누르면 `value`를 다음 요청의 `message`로 보냄. 그 밖에는 빈 배열 |
+| `quick_replies` | `{label, value}[]` | 답으로 고를 버튼. 버튼을 누르면 `value`를 다음 요청의 `message`로 보냄. `needs_input`에서는 이동수단 질문(`🚗 자차`·`🚶 도보`), 이동시간 질문(자차 15분·30분·1시간·상관없음, 도보 10분·20분·30분·상관없음), 진료과 질문(갈 수 있는 진료과 + `상관없음`)에서 채움. `completed`에서도 5m 이내라 차로 계산하지 않은 후보가 있으면 `🚶 도보로 계산`을 줌. 그 밖에는 빈 배열 |
 | `missing_settings` | string[] | `setup_required`일 때 필요한 환경변수 **이름** |
 | `tool_calls` | string[] | 실행 순서대로의 Tool 이름. 캐시 재사용은 `이름:cache` |
 | `request_context` | object | 분석한 요청 조건 (출발지·좌표, 기관 종류, 진료과 `department`(표준 이름 또는 `any`), 출발 시각, 이동시간 상한 등) |
@@ -122,8 +122,9 @@ API는 목적별로 경로를 나눕니다: `system`(상태·메타), `chat`(대
 | `origin_longitude`, `origin_latitude` | number | ✅ | |
 | `destination_longitude`, `destination_latitude` | number | ✅ | |
 | `departure_at` | date-time | ✅ | |
-| `expected_arrival_at` | date-time | ✅ | 출발 + 주행시간과 1초 이내로 일치해야 함 |
+| `expected_arrival_at` | date-time | ✅ | 출발 + 이동시간과 1초 이내로 일치해야 함 |
 | `travel_duration_seconds` | integer ≥ 0 | ✅ | |
+| `travel_mode` | `car` \| `walk` | | 이동수단. 기본값 `car`. 이 필드가 생기기 전에 저장한 계획은 `car` |
 | `operation_start`, `operation_end` | date-time \| null | | 함께 입력하거나 함께 비움. 있으면 `start ≤ 도착 < end` |
 | `selection_reason` | string (1~1000) | ✅ | |
 
@@ -215,4 +216,5 @@ API는 목적별로 경로를 나눕니다: `system`(상태·메타), `chat`(대
 
 | 날짜 | 내용 |
 |---|---|
+| 2026-11-26 | 이동수단(자차·도보) 추가: `PlanCreate`/`PlanUpdate`/`PlanOut`에 `travel_mode`, `/health`의 `integrations.walking_route`, `quick_replies`가 `completed` 응답에도 붙을 수 있음. 기존 DB는 시작할 때 `visit_plans.travel_mode` 컬럼을 추가(기본값 `car`) |
 | 2026-11-20 | `PATCH /plans/{id}`가 시간 규칙 위반 시 500을 돌려주던 문제 수정. `ValidationError`를 422와 한 문장 `detail`로 변환 (`test_api.py::test_invalid_plan_update_returns_422_and_keeps_plan`) |
