@@ -24,6 +24,7 @@ const elements = {
   recommendationName: document.querySelector("#recommendation-name"),
   recommendationAddress: document.querySelector("#recommendation-address"),
   recommendationDuration: document.querySelector("#recommendation-duration"),
+  recommendationDurationLabel: document.querySelector("#recommendation-duration-label"),
   recommendationArrival: document.querySelector("#recommendation-arrival"),
   recommendationClose: document.querySelector("#recommendation-close"),
   recommendationReason: document.querySelector("#recommendation-reason"),
@@ -59,7 +60,15 @@ const toolLabels = {
   search_nearby_institutions: "주변 후보 조회",
   get_institution_detail: "운영시간 확인",
   get_driving_route: "자동차 경로 계산",
+  get_driving_routes: "자동차 경로 일괄 계산",
+  get_walking_route: "도보 경로 계산",
 };
+
+const travelModeLabels = { car: "자차", walk: "도보" };
+
+function travelModeLabel(mode) {
+  return travelModeLabels[mode] ?? travelModeLabels.car;
+}
 
 async function api(path, options = {}) {
   const response = await fetch(`${API_BASE}${path}`, {
@@ -213,7 +222,7 @@ const stepTools = {
   place: "search_place",
   nearby: "search_nearby_institutions",
   hours: "get_institution_detail",
-  route: "get_driving_route",
+  route: ["get_driving_route", "get_driving_routes", "get_walking_route"],
 };
 
 const stageLabels = {
@@ -292,7 +301,7 @@ function finishProgress(response, summary) {
       }
       return;
     }
-    const calls = tools.filter((call) => call.tool === stepTools[key]);
+    const calls = tools.filter((call) => [].concat(stepTools[key]).includes(call.tool));
     if (!calls.length) return; // Not executed in this request.
     const failures = calls.filter((call) => !call.ok);
     const succeeded = calls.some((call) => call.ok);
@@ -350,6 +359,7 @@ function renderRecommendation(response) {
   elements.recommendationName.textContent = recommendation.name || "기관명 확인 필요";
   elements.recommendationAddress.textContent = recommendation.address || "주소 확인 필요";
   elements.recommendationDuration.textContent = formatDuration(recommendation.duration_seconds);
+  elements.recommendationDurationLabel.textContent = `예상 이동(${travelModeLabel(recommendation.travel_mode)})`;
   elements.recommendationArrival.textContent = formatTime(recommendation.expected_arrival_at);
   elements.recommendationClose.textContent = interval ? formatTime(interval.end) : "확인 필요";
   elements.recommendationReason.textContent =
@@ -480,6 +490,7 @@ function planPayloadFromResponse(response) {
     departure_at: request.departure_at,
     expected_arrival_at: recommendation.expected_arrival_at,
     travel_duration_seconds: Number(recommendation.duration_seconds),
+    travel_mode: recommendation.travel_mode || request.travel_mode || "car",
     operation_start: interval?.start ?? null,
     operation_end: interval?.end ?? null,
     selection_reason: recommendation.selection_reason || "도착 시점 운영시간과 이동시간 조건을 충족함",
@@ -690,7 +701,7 @@ async function openPlan(planId) {
       ["출발지", plan.origin_name],
       ["출발", formatDateTime(plan.departure_at)],
       ["도착 예상", formatDateTime(plan.expected_arrival_at)],
-      ["주행시간", formatDuration(plan.travel_duration_seconds)],
+      [`이동시간(${travelModeLabel(plan.travel_mode)})`, formatDuration(plan.travel_duration_seconds)],
       ["운영시간", plan.operation_start ? `${formatDateTime(plan.operation_start)} ~ ${formatTime(plan.operation_end)}` : "확인 필요"],
       ["선택 근거", plan.selection_reason],
       ["생성 일시", formatDateTime(plan.created_at)],
@@ -763,7 +774,8 @@ elements.form.addEventListener("submit", async (event) => {
     latestResponse = response;
     finishProgress(response, summary);
     const reply = addMessage("assistant", response.answer, { error: response.status === "failed" || response.status === "setup_required" });
-    if (response.status === "needs_input") addQuickReplies(reply, response.quick_replies);
+    // Questions carry answer buttons; a result may offer one too (e.g. walk instead).
+    if (response.quick_replies?.length) addQuickReplies(reply, response.quick_replies);
     renderTrace(response, summary);
     if (response.recommendation) {
       renderRecommendation(response);

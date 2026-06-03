@@ -63,7 +63,7 @@
               <img
                 class="landing-route-image"
                 src="./assets/landing-route-banner-transparent-wide.png"
-                alt="출발지에서 자동차 경로와 운영시간을 차례로 확인하는 도키의 안내 과정"
+                alt="출발지에서 경로와 운영시간을 차례로 확인하는 도키의 안내 과정"
               />
             </div>
           </div>
@@ -81,7 +81,7 @@
                 <span class="preview-available"><i>✓</i> 도착 가능</span>
               </div>
               <div class="demo-times">
-                <div><span>예상 주행</span><strong>14분</strong></div>
+                <div><span>예상 이동</span><strong>14분</strong></div>
                 <div><span>도착 예상</span><strong>21:24</strong></div>
                 <div><span>운영 종료</span><strong>23:30</strong></div>
               </div>
@@ -151,7 +151,7 @@
             <span class="mint-rule" aria-hidden="true"></span>
             <h1 id="planner-title">지금 출발하면,<br />어디까지 열려 있을까요?</h1>
             <p class="lead">
-              출발 시각과 자동차 이동시간을 계산해 도착할 때도 운영하는 병원·약국을 찾아드려요.
+              출발 시각과 자차·도보 이동시간을 계산해 도착할 때도 운영하는 병원·약국을 찾아드려요.
             </p>
             <p class="brand-message">지금 열려 있는 곳보다, 도착할 때도 열려 있는 곳</p>
           </div>
@@ -201,7 +201,7 @@
               <li data-step="place"><span>1</span><div><strong>출발지 확인</strong><small>장소와 좌표 확인</small></div></li>
               <li data-step="nearby"><span>2</span><div><strong>주변 후보 조회</strong><small>병원·약국 후보 탐색</small></div></li>
               <li data-step="hours"><span>3</span><div><strong>운영시간 확인</strong><small>방문일 운영 구간 확인</small></div></li>
-              <li data-step="route"><span>4</span><div><strong>자동차 경로 계산</strong><small>실제 예상 주행시간 확인</small></div></li>
+              <li data-step="route"><span>4</span><div><strong>경로 계산</strong><small>자차·도보 실제 예상 이동시간 확인</small></div></li>
               <li data-step="done"><span>5</span><div><strong>추천 완료</strong><small>도착 시점 조건 판단</small></div></li>
             </ol>
           </section>
@@ -230,7 +230,7 @@
               </div>
             </div>
             <div class="time-comparison">
-              <div><span>예상 주행</span><strong id="recommendation-duration">—</strong></div>
+              <div><span id="recommendation-duration-label">예상 이동</span><strong id="recommendation-duration">—</strong></div>
               <div class="arrival-time"><span>예상 도착</span><strong id="recommendation-arrival">—</strong></div>
               <div><span>운영 종료</span><strong id="recommendation-close">—</strong></div>
             </div>
@@ -298,7 +298,7 @@
         <label>기관명 <input id="edit-name" name="institution_name" required maxlength="200" /></label>
         <label>출발 시각 <input id="edit-departure" name="departure_at" type="datetime-local" required /></label>
         <label>선택 근거 <textarea id="edit-reason" name="selection_reason" rows="3" required maxlength="1000"></textarea></label>
-        <p>출발 시각을 바꾸면 저장된 주행시간을 기준으로 도착 시각도 함께 조정됩니다.</p>
+        <p>출발 시각을 바꾸면 저장된 이동시간을 기준으로 도착 시각도 함께 조정됩니다.</p>
         <div class="dialog-actions">
           <button id="cancel-edit" class="secondary-button" type="button">취소</button>
           <button class="primary-button" type="submit">변경 저장</button>
