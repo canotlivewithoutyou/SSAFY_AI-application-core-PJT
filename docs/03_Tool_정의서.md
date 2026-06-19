@@ -95,7 +95,7 @@
 | 필드 | 설명 |
 |---|---|
 | `query_origin` | 조회 기준 좌표 |
-| `candidates[]` | `institution_id`(hpid), `name`, `address`, `longitude`, `latitude`, `distance_km`, `list_start_time`, `list_end_time` |
+| `candidates[]` | `institution_id`(hpid), `name`, `address`, `longitude`, `latitude`, `distance_km`, `list_start_time`, `list_end_time`, `duty_div_name`(기관 종별 `dutyDivName`: 의원, 치과의원, 한의원 등) |
 | `pagination` | `page`, `page_size`, `total_count` |
 
 - 기준 날짜를 받지 않는 위치 기반 조회입니다. 방문일 기준 운영시간은 다음 Tool에서 확인합니다.
@@ -128,6 +128,7 @@
 | `holiday_name`, `holiday_basis` | 공휴일 이름, 판단 근거(`explicit`, `fixed_date`, `weekday_only`) |
 | `hours_status` | `confirmed` 또는 `확인 필요` |
 | `opening_intervals` | `[{start, end}]` 또는 `null` |
+| `departments` | 진료과목 목록(`dgidIdName`을 쉼표로 나눈 값) 또는 `null`. 위치 기반 목록에는 진료과목이 없어 상세에서만 확인(2026-11-25 실제 응답 확인) |
 | `source_fields` | 사용한 원본 필드 (예: `dutyTime5s`, `dutyTime5c`) |
 
 판단에 필요한 값이 없을 때의 처리(F3003)

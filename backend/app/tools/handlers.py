@@ -332,6 +332,8 @@ class ExternalToolHandlers:
                     "distance_km": _number(item.get("distance"), float),
                     "list_start_time": _clean_text(item.get("startTime")),
                     "list_end_time": _clean_text(item.get("endTime")),
+                    # 기관 종별(의원, 치과의원, 한의원 등). 진료과목은 상세에만 온다.
+                    "duty_div_name": _clean_text(item.get("dutyDivName")),
                 }
             )
         if not candidates:
@@ -426,6 +428,13 @@ class ExternalToolHandlers:
                 ),
                 "hours_status": hours_status,
                 "opening_intervals": intervals,
+                # dgidIdName: 쉼표로 구분된 진료과목. 없으면 None(진료과 확인 필요).
+                "departments": [
+                    name.strip()
+                    for name in (_clean_text(matching.get("dgidIdName")) or "").split(",")
+                    if name.strip()
+                ]
+                or None,
                 "source_fields": {"start": start_field, "end": end_field},
                 "source": (
                     "NMC nationwide hospital/clinic detail lookup"

@@ -87,6 +87,7 @@ TOOL_SPECS = (
             "applied_day_type": "string",
             "hours_status": "confirmed | 확인 필요",
             "opening_intervals": "OpeningInterval[] | null",
+            "departments": "string[] | null (병원 진료과목, dgidIdName)",
         },
         failure_codes=COMMON_FAILURE_CODES + ("ID_MISMATCH",),
     ),
