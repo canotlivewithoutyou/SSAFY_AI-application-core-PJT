@@ -30,7 +30,10 @@ class ChatResponse(BaseModel):
     answer: str
     quick_replies: list[QuickReply] = Field(
         default_factory=list,
-        description="needs_input일 때 답으로 고를 수 있는 버튼. value를 다음 message로 보낸다.",
+        description=(
+            "답으로 고를 수 있는 버튼. value를 다음 message로 보낸다. 주로 needs_input 질문에 붙고, "
+            "결과에도 다음 행동 제안(예: 도보로 계산)으로 붙을 수 있다."
+        ),
     )
     missing_settings: list[str] = Field(default_factory=list)
     tool_calls: list[str] = Field(default_factory=list)

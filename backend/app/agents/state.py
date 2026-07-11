@@ -18,6 +18,8 @@ class PlannerRequest(TypedDict, total=False):
     is_public_holiday: bool
     # Standard department name (departments.STANDARD) or "any"; hospitals only.
     department: str
+    # travel_modes.CAR or travel_modes.WALK.
+    travel_mode: Literal["car", "walk"]
 
 
 class PlannerState(TypedDict, total=False):
@@ -48,6 +50,8 @@ class PlannerState(TypedDict, total=False):
     clarification: str
     # Answer buttons for this turn's question: [{"label": ..., "value": ...}].
     quick_replies: list[dict[str, str]]
+    # One-line notice about the travel mode (unsupported mode, walking not set up).
+    travel_mode_notice: str
     stop_reason: str
     final_answer: str
     error: str

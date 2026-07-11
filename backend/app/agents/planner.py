@@ -18,7 +18,7 @@ from ..config import Settings
 from ..events import EventBus, EventPublisher, EventType, ExecutionEvent
 from ..services.availability import OpeningInterval, evaluate_visit
 from ..tools import ToolRegistry, ToolResult, build_registry
-from . import departments
+from . import departments, travel_modes
 from .llm import Analyzer, OpenAIAnalyzer
 from .parsing import (
     MAX_TRAVEL_MINUTES,
@@ -41,26 +41,21 @@ MEDICAL_NOTICE = (
 MISSING_LABELS = {
     "origin": "출발지",
     "institution_type": "기관 종류(병원 또는 약국)",
+    "travel_mode": "이동수단(자차 또는 도보)",
     "departure_at": "출발 날짜와 시각(생략하면 지금 출발)",
     "max_travel_seconds": "최대 이동시간",
 }
 ORIGIN_DETAILS = ("origin_longitude", "origin_latitude", "origin_name", "origin_address", "origin_place_id")
 
-# Department buttons (decision 2026-11-25). Straight-line distance at this
-# speed is a lower bound of the drive, so it only rules out places that cannot
-# be reached; the buttons are confirmed with real routes.
-ASSUMED_SPEED_KMH = 60
-# Up to this many reachable-looking places, route all of them; above it, route
-# only the nearest place per department (and the next one if that fails).
-ROUTE_ALL_THRESHOLD = 5
-ROUTE_TRIES_PER_DEPARTMENT = 2
+# Department buttons (decision 2026-11-26, replaces the assumed-speed filter).
+# Travel times come only from route APIs. Straight-line distance only decides
+# which places are asked first, and this caps the one-by-one route calls per
+# question (a call budget, not a guess about roads).
+ROUTE_CHECK_LIMIT = 10
+# Kakao multi-destination directions takes at most this many destinations.
+MULTI_ROUTE_LIMIT = 30
 MAX_DEPARTMENT_BUTTONS = 8
-TRAVEL_REPLIES = [
-    {"label": "15분", "value": "최대 15분"},
-    {"label": "30분", "value": "최대 30분"},
-    {"label": "1시간", "value": "최대 1시간"},
-    {"label": "상관없음", "value": "이동시간은 상관없음"},
-]
+ROUTE_TOOLS = {travel_modes.CAR: "get_driving_route", travel_modes.WALK: "get_walking_route"}
 ANY_DEPARTMENT_REPLY = {"label": "상관없음", "value": "상관없음"}
 
 
@@ -103,6 +98,14 @@ def _needs_department(request: Mapping[str, Any]) -> bool:
     return request.get("institution_type") == "hospital" and not request.get("department")
 
 
+def _route_tool(request: Mapping[str, Any]) -> str:
+    return ROUTE_TOOLS.get(request.get("travel_mode") or travel_modes.CAR, "get_driving_route")
+
+
+def _mode_label(request: Mapping[str, Any]) -> str:
+    return travel_modes.LABELS.get(request.get("travel_mode") or travel_modes.CAR, "자차")
+
+
 def _straight_km(request: Mapping[str, Any], place: Mapping[str, Any]) -> float | None:
     try:
         lon1, lat1 = math.radians(request["origin_longitude"]), math.radians(request["origin_latitude"])
@@ -123,7 +126,7 @@ def _missing_fields(request: Mapping[str, Any]) -> list[str]:
         )
     ):
         missing.append("origin")
-    for field in ("institution_type", "departure_at", "max_travel_seconds"):
+    for field in ("institution_type", "travel_mode", "departure_at", "max_travel_seconds"):
         if request.get(field) is None:
             missing.append(field)
     return missing
@@ -183,16 +186,32 @@ def _numbered_choice(reply: str, choices: list[dict[str, Any]]) -> list[int] | N
     return [index] if 1 <= index <= len(choices) else []
 
 
-def _time_question(minutes: list[int]) -> str:
+def _time_question(minutes: list[int], mode: str | None = None) -> str:
+    """Ask whether a bare duration is the travel limit or a departure delay.
+
+    The travel words follow the chosen mode (``차로``/``걸어서``); without one,
+    the limit reads as ``최대 N분 이동``.
+    """
+
+    adverb = travel_modes.ADVERBS.get(mode or "")
+
+    def limit_text(value: int) -> str:
+        return f"{adverb} 최대 {value}분" if adverb else f"최대 {value}분 이동"
+
     if len(minutes) == 1:
         value = min(minutes[0], MAX_TRAVEL_MINUTES)
-        return f"차로 최대 {value}분이라는 뜻인가요, {minutes[0]}분 뒤 출발한다는 뜻인가요?"
+        return f"{limit_text(value)}이라는 뜻인가요, {minutes[0]}분 뒤 출발한다는 뜻인가요?"
     limit, delay = min(minutes[0], MAX_TRAVEL_MINUTES), minutes[1]
-    both = "둘 다" if limit == delay else f"둘 다({delay}분 뒤 출발해서 차로 최대 {limit}분)"
+    both = "둘 다" if limit == delay else f"둘 다({delay}분 뒤 출발해서 {limit_text(limit)})"
     return (
-        f"차로 최대 {limit}분이라는 뜻인가요, {delay}분 뒤 출발한다는 뜻인가요, "
+        f"{limit_text(limit)}이라는 뜻인가요, {delay}분 뒤 출발한다는 뜻인가요, "
         f"아니면 {both}인가요?"
     )
+
+
+def _departs_now(departure: datetime | None, now: datetime) -> bool:
+    # Same boundary get_driving_route uses to pick current vs future directions.
+    return departure is not None and departure <= now + timedelta(seconds=30)
 
 
 def _matches_region(label: str, address: str) -> bool:
@@ -478,13 +497,30 @@ class PlannerAgent:
 
         if role == "unclear_time":
             next_pending = list(turn["unclear_durations"])
-            clarification = _time_question(next_pending)
+            clarification = _time_question(
+                next_pending,
+                fields.get("travel_mode")
+                or previous.get("travel_mode")
+                # Without walking set up, driving is the only mode.
+                or (None if self.settings.tmap_app_key else travel_modes.CAR),
+            )
             reason = "시간 표현이 이동시간인지 출발 시각인지 불분명해 확인합니다."
 
         if fields.get("origin_query") and fields["origin_query"] != previous.get("origin_query"):
             for key in ORIGIN_DETAILS:
                 merged.pop(key, None)
+        unsupported_mode = bool(fields.pop("travel_mode_unsupported", False))
         merged.update(fields)
+        mode_notice = ""
+        if unsupported_mode:
+            # ``버스로 가면?``: drop the mode so it is asked again with buttons.
+            merged.pop("travel_mode", None)
+            mode_notice = travel_modes.UNSUPPORTED_NOTICE
+        if not self.settings.tmap_app_key and merged.get("travel_mode") != travel_modes.CAR:
+            # Walking needs the optional TMAP key; without it only driving is offered.
+            if fields.get("travel_mode") == travel_modes.WALK or unsupported_mode:
+                mode_notice = travel_modes.CAR_ONLY_NOTICE
+            merged["travel_mode"] = travel_modes.CAR
         if merged.get("institution_type") == "pharmacy":
             # Departments only filter hospitals; a pharmacy search drops it.
             merged.pop("department", None)
@@ -535,6 +571,7 @@ class PlannerAgent:
             "tool_calls": [],
             "clarification": clarification,
             "quick_replies": [],
+            "travel_mode_notice": mode_notice,
             "stop_reason": "",
             "final_answer": "",
             "error": "",
@@ -574,7 +611,7 @@ class PlannerAgent:
                 [
                     "search_nearby_institutions",
                     "get_institution_detail",
-                    "get_driving_route",
+                    _route_tool(request),
                     "evaluate_visit",
                 ]
             )
@@ -662,10 +699,13 @@ class PlannerAgent:
         return arguments
 
     def _route_arguments(
-        self, request: Mapping[str, Any], candidate: Mapping[str, Any], detail: Mapping[str, Any]
+        self,
+        request: Mapping[str, Any],
+        candidate: Mapping[str, Any],
+        detail: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        departure = _datetime(request.get("departure_at"))
-        return {
+        detail = detail or {}
+        arguments: dict[str, Any] = {
             "origin": {
                 "longitude": request["origin_longitude"],
                 "latitude": request["origin_latitude"],
@@ -674,8 +714,69 @@ class PlannerAgent:
                 "longitude": detail.get("longitude") or candidate.get("longitude"),
                 "latitude": detail.get("latitude") or candidate.get("latitude"),
             },
-            "departure_at": departure.isoformat() if departure else "",
         }
+        if _route_tool(request) == "get_driving_route":
+            # Walking does not depend on traffic, so only driving takes a time.
+            departure = _datetime(request.get("departure_at"))
+            arguments["departure_at"] = departure.isoformat() if departure else ""
+        return arguments
+
+    def _route_durations(
+        self,
+        state: PlannerState,
+        request: Mapping[str, Any],
+        ordered: list[dict[str, Any]],
+        cache: dict[str, dict[str, Any]],
+        calls: list[str],
+    ) -> tuple[dict[str, int], str]:
+        """Real travel time per institution id, nearest (straight line) first.
+
+        Driving that departs now asks Kakao multi-destination directions once
+        for up to 30 places and routes only the rows it could not answer (e.g.
+        outside its 10 km radius) one by one. A future departure or walking is
+        routed one by one for the nearest ROUTE_CHECK_LIMIT places.
+        """
+
+        durations: dict[str, int] = {}
+        pending = ordered
+        source = "single"
+        departure = _datetime(request.get("departure_at"))
+        if _route_tool(request) == "get_driving_route" and _departs_now(departure, self.now().astimezone(SEOUL)):
+            batch = ordered[:MULTI_ROUTE_LIMIT]
+            result = self._invoke_tool(
+                state,
+                "get_driving_routes",
+                {
+                    "origin": {
+                        "longitude": request["origin_longitude"],
+                        "latitude": request["origin_latitude"],
+                    },
+                    "destinations": [
+                        {
+                            "key": str(item["institution_id"]),
+                            "longitude": item["longitude"],
+                            "latitude": item["latitude"],
+                        }
+                        for item in batch
+                    ],
+                },
+                cache,
+                calls,
+            )
+            if result.ok:
+                source = "multi"
+                for row in (result.data or {}).get("routes") or []:
+                    if row.get("ok") and row.get("duration_seconds") is not None:
+                        durations[str(row.get("key"))] = int(row["duration_seconds"])
+                pending = [item for item in ordered if str(item["institution_id"]) not in durations]
+        for candidate in pending[:ROUTE_CHECK_LIMIT]:
+            result = self._invoke_tool(
+                state, _route_tool(request), self._route_arguments(request, candidate), cache, calls
+            )
+            duration = (result.data or {}).get("duration_seconds") if result.ok else None
+            if duration is not None:
+                durations[str(candidate["institution_id"])] = int(duration)
+        return durations, source
 
     def _ask_department(
         self,
@@ -687,22 +788,31 @@ class PlannerAgent:
     ) -> dict[str, Any]:
         """Offer the departments a reachable, open hospital has, as answer buttons.
 
-        1. Drop places too far even in a straight line at ASSUMED_SPEED_KMH.
-        2. Read each remaining detail (departments and hours) and keep places
-           open on arrival under that straight-line estimate.
-        3. Confirm with real routes: all places when few, otherwise the nearest
-           one or two per department. A hospital serving several departments
-           is routed once (Tool cache).
+        1. Order places by straight-line distance (order only, never a time).
+        2. Get real travel times from the route API of the chosen mode.
+        3. Read details (departments, hours) only for places within the limit,
+           and keep those open on the real arrival time.
         """
 
         departure = _datetime(request.get("departure_at"))
         limit = int(request["max_travel_seconds"])
-        reach_km = limit / 3600 * ASSUMED_SPEED_KMH
-        estimated: list[tuple[float, dict[str, Any], dict[str, Any], set[str]]] = []
-        for candidate in candidates:
-            distance = _straight_km(request, candidate)
-            if distance is None or distance > reach_km:
-                continue
+        ordered = sorted(
+            (item for item in candidates if _straight_km(request, item) is not None),
+            key=lambda item: _straight_km(request, item) or 0.0,
+        )
+        durations, source = self._route_durations(state, request, ordered, cache, calls)
+        reachable = sorted(
+            (
+                (durations[str(item["institution_id"])], item)
+                for item in ordered
+                if str(item["institution_id"]) in durations
+                and durations[str(item["institution_id"])] <= limit
+            ),
+            key=lambda pair: pair[0],
+        )
+
+        options: dict[str, int] = {}
+        for duration, candidate in reachable:
             detail_result = self._invoke_tool(
                 state, "get_institution_detail", self._detail_arguments(request, candidate), cache, calls
             )
@@ -713,51 +823,35 @@ class PlannerAgent:
             if not offered:
                 # Unknown departments are left out of the buttons; "상관없음" still finds them.
                 continue
-            guess = evaluate_visit(
+            decision = evaluate_visit(
                 departure_at=departure,
-                travel_duration_seconds=int(distance / ASSUMED_SPEED_KMH * 3600),
+                travel_duration_seconds=duration,
                 max_travel_seconds=limit,
                 opening_intervals=self._opening_intervals(detail),
             )
-            if guess.eligible:
-                estimated.append((distance, candidate, detail, offered))
+            if decision.eligible:
+                for name in offered:
+                    # Places are visited fastest first, so the first time is the minimum.
+                    options.setdefault(name, duration)
 
-        estimated.sort(key=lambda item: item[0])
-        tries = len(estimated) if len(estimated) <= ROUTE_ALL_THRESHOLD else ROUTE_TRIES_PER_DEPARTMENT
-        options: dict[str, int] = {}
-        for name in departments.ordered(name for *_, offered in estimated for name in offered):
-            serving = [item for item in estimated if name in item[3]][:tries]
-            for _, candidate, detail, _ in serving:
-                route_result = self._invoke_tool(
-                    state, "get_driving_route", self._route_arguments(request, candidate, detail), cache, calls
-                )
-                if not route_result.ok:
-                    continue
-                duration = (route_result.data or {}).get("duration_seconds")
-                decision = evaluate_visit(
-                    departure_at=departure,
-                    travel_duration_seconds=duration,
-                    max_travel_seconds=limit,
-                    opening_intervals=self._opening_intervals(detail),
-                )
-                if decision.eligible and duration is not None:
-                    options[name] = min(options.get(name, duration), int(duration))
-                    break
-
-        ranked = sorted(options.items(), key=lambda item: item[1])[:MAX_DEPARTMENT_BUTTONS]
+        ordered_names = departments.ordered(options)
+        ranked = sorted(
+            ((name, options[name]) for name in ordered_names), key=lambda item: item[1]
+        )[:MAX_DEPARTMENT_BUTTONS]
         replies = [
             {"label": f"{name} · {_format_seconds(seconds)}", "value": name}
             for name, seconds in ranked
         ] + [ANY_DEPARTMENT_REPLY]
+        mode = _mode_label(request)
         if ranked:
             listed = ", ".join(f"{name}({_format_seconds(seconds)})" for name, seconds in ranked)
             question = (
-                "어느 진료과를 찾으세요? 지금 조건으로 문 연 곳에 갈 수 있는 진료과예요: "
+                f"어느 진료과를 찾으세요? 지금 조건({mode})으로 문 연 곳에 갈 수 있는 진료과예요: "
                 f"{listed}. 진료과가 상관없으면 '상관없음'을 골라 주세요."
             )
         else:
             question = (
-                "지금 조건으로 진료과가 확인되는 병원을 찾지 못했어요. "
+                f"지금 조건({mode})으로 진료과가 확인되는 병원을 찾지 못했어요. "
                 "원하는 진료과를 직접 알려 주시거나 '상관없음'을 골라 주세요."
             )
         self._log(
@@ -766,8 +860,10 @@ class PlannerAgent:
             stage="execute_tools",
             payload={
                 "steps": ["department_options"],
-                "estimated_candidates": len(estimated),
-                "route_all": len(estimated) <= ROUTE_ALL_THRESHOLD,
+                "travel_mode": request.get("travel_mode"),
+                "route_source": source,
+                "routed_candidates": len(durations),
+                "reachable_candidates": len(reachable),
                 "departments": [name for name, _ in ranked],
             },
         )
@@ -854,23 +950,34 @@ class PlannerAgent:
 
         missing = _missing_fields(request)
         if missing:
-            labels = ", ".join(MISSING_LABELS[field] for field in missing if field != "departure_at")
-            question = f"{labels} 정보가 필요해요."
+            asked = [field for field in missing if field != "departure_at"]
             origin = request.get("origin_query") or request.get("origin_name")
-            if origin:
-                question = f"입력하신 출발지({origin})를 기준으로 찾을게요. {question}"
+            prefix = f"입력하신 출발지({origin})를 기준으로 찾을게요. " if origin else ""
+            replies: list[dict[str, str]] = []
+            if asked and asked[0] == "travel_mode":
+                # Ask the mode on its own: the travel-time buttons depend on it.
+                missing = ["travel_mode"]
+                question = f"{prefix}어떻게 이동하세요? 고른 이동수단의 실제 경로로 이동시간을 계산해요."
+                replies = travel_modes.REPLIES
+            elif asked == ["max_travel_seconds"]:
+                mode = request.get("travel_mode") or travel_modes.CAR
+                ask = "최대 몇 분까지 걸을 수 있으세요?" if mode == travel_modes.WALK else "차로 최대 몇 분까지 이동할 수 있으세요?"
+                question = prefix + ask
+                replies = travel_modes.TRAVEL_REPLIES[mode]
+            else:
+                labels = ", ".join(MISSING_LABELS[field] for field in asked)
+                question = f"{prefix}{labels} 정보가 필요해요."
             if "departure_at" in missing:
                 question += " 출발 시각을 생략하면 지금 출발로 계산해요."
             update.update(
                 {
                     "missing_fields": missing,
                     "clarification": question,
+                    "quick_replies": replies,
                     "tool_cache": cache,
                     "tool_calls": calls,
                 }
             )
-            if [field for field in missing if field != "departure_at"] == ["max_travel_seconds"]:
-                update["quick_replies"] = TRAVEL_REPLIES
             return update
 
         candidates = list(state.get("candidates") or [])
@@ -983,7 +1090,7 @@ class PlannerAgent:
 
         route_result = self._invoke_tool(
             state,
-            "get_driving_route",
+            _route_tool(request),
             self._route_arguments(request, candidate, detail_result.data or {}),
             cache,
             calls,
@@ -1043,6 +1150,7 @@ class PlannerAgent:
             decision = None
             detail: dict[str, Any] = {}
             route: dict[str, Any] = {}
+            route_error = None
         else:
             detail = detail_result.data or {}
             route = route_result.data or {} if route_result.ok else {}
@@ -1055,6 +1163,7 @@ class PlannerAgent:
             )
             code = decision.code.value
             reason = decision.reason
+            route_error = None if route_result.ok or not route_result.error else route_result.error.code
             if not route_result.ok:
                 remaining = self._remaining_until_close(departure, intervals)
                 route_reason = route_result.error.message if route_result.error else reason
@@ -1076,6 +1185,7 @@ class PlannerAgent:
                 **candidate,
                 **detail,
                 **route,
+                "travel_mode": request.get("travel_mode") or travel_modes.CAR,
                 "expected_arrival_at": decision.expected_arrival_at.isoformat()
                 if decision.expected_arrival_at
                 else None,
@@ -1106,6 +1216,7 @@ class PlannerAgent:
             "name": candidate.get("name"),
             "code": code,
             "reason": reason,
+            "route_error": route_error,
             "expected_arrival_at": (
                 decision.expected_arrival_at.isoformat()
                 if decision is not None and decision.expected_arrival_at
@@ -1181,7 +1292,26 @@ class PlannerAgent:
         clock = departure.strftime("%H:%M")
         return f"오늘 {clock}은 이미 지나서 내일({departure.strftime('%m/%d')}) {clock} 출발 기준으로 찾았어요."
 
+    def _too_close_suggestion(self, state: PlannerState) -> tuple[str, list[dict[str, str]]]:
+        """Offer walking when driving was skipped because a place is within 5 m."""
+        request = state.get("parsed_request") or {}
+        if request.get("travel_mode") == travel_modes.WALK or not self.settings.tmap_app_key:
+            return "", []
+        names = [
+            str(item.get("name"))
+            for item in state.get("exclusions") or []
+            if item.get("route_error") == "ROUTE_TOO_CLOSE"
+        ]
+        if not names:
+            return "", []
+        line = (
+            f"{', '.join(names)}은(는) 출발지 바로 앞(5m 이내)이라 차로 계산하지 않았어요. "
+            "걸어서 가는 기준으로 다시 볼까요?"
+        )
+        return line, [{"label": "🚶 도보로 계산", "value": "걸어서 갈게요"}]
+
     def _generate_response(self, state: PlannerState) -> dict[str, Any]:
+        quick_replies = list(state.get("quick_replies") or [])
         if state.get("clarification"):
             answer = str(state["clarification"])
         elif state.get("selected_candidate"):
@@ -1197,7 +1327,8 @@ class PlannerAgent:
             lines = [
                 f"{selected.get('name')}을(를) 방문 후보로 선택했습니다.",
                 f"주소: {selected.get('address')}",
-                f"예상 주행시간: {_format_seconds(selected.get('duration_seconds'))}",
+                f"예상 이동시간({_mode_label(state.get('parsed_request') or {})}): "
+                f"{_format_seconds(selected.get('duration_seconds'))}",
                 f"예상 도착: {_format_datetime(selected.get('expected_arrival_at'))}",
                 f"적용 운영시간: {hours}",
                 f"선택 근거: {selected.get('selection_reason')}",
@@ -1230,9 +1361,22 @@ class PlannerAgent:
                 ))
             lines.append(MEDICAL_NOTICE)
             answer = "\n".join(lines)
-        notice = self._rollover_notice(state.get("parsed_request") or {})
-        if notice:
-            answer = f"{notice}\n{answer}"
+        if not state.get("clarification"):
+            suggestion, suggestion_replies = self._too_close_suggestion(state)
+            if suggestion:
+                # Before the medical notice, which always closes the answer.
+                answer = answer.replace(MEDICAL_NOTICE, f"{suggestion}\n{MEDICAL_NOTICE}")
+                quick_replies = suggestion_replies
+        notices = [
+            notice
+            for notice in (
+                state.get("travel_mode_notice") or "",
+                self._rollover_notice(state.get("parsed_request") or {}),
+            )
+            if notice
+        ]
+        if notices:
+            answer = "\n".join([*notices, answer])
         self._log(
             state,
             event_type=EventType.RESPONSE_GENERATED,
@@ -1244,7 +1388,7 @@ class PlannerAgent:
                 "stop_reason": state.get("stop_reason") or None,
             },
         )
-        return {"final_answer": answer}
+        return {"final_answer": answer, "quick_replies": quick_replies}
 
     def run(
         self,

@@ -66,14 +66,14 @@ def evaluate_visit(
             expected_arrival_at=None,
         )
     if travel_duration_seconds < 0:
-        raise ValueError("주행시간은 0 이상이어야 합니다.")
+        raise ValueError("이동시간은 0 이상이어야 합니다.")
 
     arrival_at = departure_at + timedelta(seconds=travel_duration_seconds)
     if travel_duration_seconds > max_travel_seconds:
         return VisitDecision(
             eligible=False,
             code=DecisionCode.TRAVEL_LIMIT_EXCEEDED,
-            reason="예상 주행시간이 사용자가 정한 이동시간 상한을 초과합니다.",
+            reason="예상 이동시간이 사용자가 정한 이동시간 상한을 초과합니다.",
             expected_arrival_at=arrival_at,
         )
     if opening_intervals is None:

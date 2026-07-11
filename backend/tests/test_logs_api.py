@@ -43,6 +43,7 @@ class SessionTraceTests(unittest.TestCase):
             kakao_rest_api_key="test-kakao",
             nmc_service_key="test-nmc",
             replan_limit=5,
+            tmap_app_key="",
         )
         self.bus = EventBus()
         subscribe_logging_agent(self.bus, self.database_path)

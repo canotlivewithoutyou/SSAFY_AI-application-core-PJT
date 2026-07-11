@@ -8,8 +8,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
 
+from backend.app.agents import travel_modes
 from backend.app.agents.logging_agent import subscribe_logging_agent
-from backend.app.agents.planner import PlannerAgent
+from backend.app.agents.planner import ROUTE_CHECK_LIMIT, PlannerAgent
 from backend.app.config import get_settings
 from backend.app.database import initialize_database
 from backend.app.events import EventBus
@@ -124,7 +125,7 @@ class FakeRegistry:
                 }
             )
         if name == "get_driving_route":
-            if self.all_routes_fail or arguments["destination"]["longitude"] < 127.122:
+            if self._route_fails(arguments["destination"]):
                 return failure("ROUTE_UNAVAILABLE", "차량 경로 코드 104로 이동시간을 확인할 수 없습니다.")
             return success(
                 {
@@ -134,7 +135,20 @@ class FakeRegistry:
                     "departure_at": arguments["departure_at"],
                 }
             )
+        if name == "get_driving_routes":
+            return success({"mode": "current", "routes": [
+                {"key": item["key"], "ok": not self._route_fails(item),
+                 "duration_seconds": None if self._route_fails(item) else 185}
+                for item in arguments["destinations"]
+            ]})
+        if name == "get_walking_route":
+            if self._route_fails(arguments["destination"]):
+                return failure("ROUTE_UNAVAILABLE", "도보 경로를 확인할 수 없습니다 (TMAP 오류 코드 3102).")
+            return success({"duration_seconds": 900, "distance_meters": 1100})
         raise AssertionError(name)
+
+    def _route_fails(self, destination):
+        return self.all_routes_fail or destination["longitude"] < 127.122
 
 
 class PlannerGraphTests(unittest.TestCase):
@@ -148,6 +162,7 @@ class PlannerGraphTests(unittest.TestCase):
             openai_api_key="",
             openai_model="",
             replan_limit=5,
+            tmap_app_key="",
         )
         self.now = datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL)
 
@@ -724,7 +739,7 @@ class ConversationTurnTests(unittest.TestCase):
     """Representative conversations: the model judges each turn, code validates and runs Tools."""
 
     def setUp(self) -> None:
-        self.settings = replace(get_settings(), openai_api_key="", openai_model="", replan_limit=5)
+        self.settings = replace(get_settings(), openai_api_key="", openai_model="", replan_limit=5, tmap_app_key="")
         self.now = datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL)
 
     def agent(self, analyzer, registry=None):
@@ -878,7 +893,7 @@ class ConversationTurnTests(unittest.TestCase):
         result = agent.run(session_id="s", message="병원으로 할게")
         self.assertEqual(result["pending_time_pair"], [])
         self.assertEqual(result["parsed_request"]["institution_type"], "hospital")
-        self.assertIn("최대 이동시간", result["clarification"])
+        self.assertIn("최대 몇 분까지 이동할 수 있으세요?", result["clarification"])
 
     def test_origin_reset_clears_only_origin_and_next_place_is_searched(self) -> None:
         full = conditions(origin_place="창원중앙역", institution_type="pharmacy",
@@ -987,7 +1002,7 @@ class DepartmentRegistry(FakeRegistry):
                 "opening_intervals": [{"start": "2026-11-19T09:00:00+09:00", "end": f"2026-11-19T{close_at}:00+09:00"}],
                 "departments": offered,
             })
-        if name == "get_driving_route":
+        if name in ("get_driving_route", "get_walking_route"):
             self.calls[name] += 1
             place_id = next(
                 key for key in self.places if self._coords(key)[0] == arguments["destination"]["longitude"]
@@ -995,7 +1010,18 @@ class DepartmentRegistry(FakeRegistry):
             seconds = self.places[place_id][4]
             if seconds is None:
                 return failure("ROUTE_UNAVAILABLE", "경로를 확인할 수 없습니다.")
-            return success({"mode": "now", "duration_seconds": seconds, "departure_at": arguments["departure_at"]})
+            if name == "get_walking_route":
+                seconds *= 5
+            return success({"duration_seconds": seconds})
+        if name == "get_driving_routes":
+            self.calls[name] += 1
+            rows = []
+            for item in arguments["destinations"]:
+                _, _, lat_offset, _, seconds = self.places[item["key"]]
+                # Kakao answers 304 for a place outside its 10 km radius.
+                ok = seconds is not None and lat_offset < 0.5
+                rows.append({"key": item["key"], "ok": ok, "duration_seconds": seconds if ok else None})
+            return success({"mode": "current", "routes": rows})
         return super().invoke(name, arguments)
 
 
@@ -1007,13 +1033,13 @@ class DepartmentFlowTests(unittest.TestCase):
         "H2": (["구강내과", "치주과"], "치과의원", 0.002, "23:00", 400),
         "H3": (None, "의원", 0.003, "23:00", 200),             # departments unknown
         "H4": (["피부과"], "의원", 0.004, "20:00", 200),        # already closed
-        "H5": (["내과"], "의원", 1.0, "23:00", 200),            # ~110 km away
+        "H5": (["내과"], "의원", 1.0, "23:00", 5400),           # ~110 km away, outside the 10 km batch radius
         "H6": (["소아청소년과", "내과"], "의원", 0.005, "23:00", None),  # route fails
         "H7": (["이비인후과"], "의원", 0.006, "23:00", 2000),   # over the limit
     }
 
     def setUp(self) -> None:
-        self.settings = replace(get_settings(), openai_api_key="", openai_model="", replan_limit=5)
+        self.settings = replace(get_settings(), openai_api_key="", openai_model="", replan_limit=5, tmap_app_key="")
         self.now = datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL)
 
     def agent(self, registry, analyzer=None):
@@ -1029,9 +1055,12 @@ class DepartmentFlowTests(unittest.TestCase):
             [reply["value"] for reply in asked["quick_replies"]], ["내과", "가정의학과", "치과", "상관없음"]
         )
         self.assertEqual(asked["quick_replies"][0]["label"], "내과 · 5분")
-        # Few places look reachable, so every one of them is routed (H1, H2, H6, H7).
-        self.assertEqual(registry.calls["get_driving_route"], 4)
-        self.assertNotIn("H5", str(asked["tool_calls"]))
+        # One batch call for all; only the rows it could not answer (H5 outside
+        # the radius, H6 without a route) are routed one by one.
+        self.assertEqual(registry.calls["get_driving_routes"], 1)
+        self.assertEqual(registry.calls["get_driving_route"], 2)
+        # Details are read only for places within the limit (H1, H2, H3, H4).
+        self.assertEqual(registry.calls["get_institution_detail"], 4)
 
         result = agent.run(session_id="d", message="치과")
 
@@ -1050,14 +1079,26 @@ class DepartmentFlowTests(unittest.TestCase):
         self.assertEqual(result["selected_candidate"]["institution_id"], "H1")
         self.assertIn("진료과목: 가정의학과, 내과", result["final_answer"])
 
-    def test_many_reachable_places_route_only_the_nearest_per_department(self) -> None:
+    def test_departing_now_routes_every_place_in_one_batch_call(self) -> None:
         places = {f"N{i}": (["내과"], "의원", i / 1000, "23:00", 300) for i in range(1, 9)}
         registry = DepartmentRegistry(places)
         asked = self.agent(registry).run(session_id="many", message="판교역에서 병원 30분 안에")
 
         self.assertEqual([reply["value"] for reply in asked["quick_replies"]], ["내과", "상관없음"])
+        self.assertEqual(registry.calls["get_driving_routes"], 1)
+        self.assertEqual(registry.calls["get_driving_route"], 0)
         self.assertEqual(registry.calls["get_institution_detail"], 8)
-        self.assertEqual(registry.calls["get_driving_route"], 1)
+
+    def test_future_departure_routes_nearest_places_one_by_one(self) -> None:
+        # The batch API has no departure time, so a later departure uses
+        # future directions for at most ROUTE_CHECK_LIMIT places.
+        places = {f"N{i}": (["내과"], "의원", i / 1000, "23:00", 300) for i in range(1, 13)}
+        registry = DepartmentRegistry(places)
+        asked = self.agent(registry).run(session_id="later", message="판교역에서 21시 출발 병원 30분 안에")
+
+        self.assertEqual([reply["value"] for reply in asked["quick_replies"]], ["내과", "상관없음"])
+        self.assertEqual(registry.calls["get_driving_routes"], 0)
+        self.assertEqual(registry.calls["get_driving_route"], ROUTE_CHECK_LIMIT)
 
     def test_department_named_up_front_skips_the_question(self) -> None:
         registry = DepartmentRegistry(self.PLACES)
@@ -1074,6 +1115,101 @@ class DepartmentFlowTests(unittest.TestCase):
 
         self.assertIn("max_travel_seconds", result["missing_fields"])
         self.assertEqual([reply["label"] for reply in result["quick_replies"]], ["15분", "30분", "1시간", "상관없음"])
+
+
+class TooCloseRegistry(FakeRegistry):
+    """C1 sits within 5 m of the origin, so driving to it is not routed."""
+
+    def invoke(self, name, arguments):
+        if name == "get_driving_route" and arguments["destination"]["longitude"] < 127.122:
+            self.calls[name] += 1
+            return failure("ROUTE_TOO_CLOSE", "출발지와 기관이 5m 이내라 차량 경로를 계산하지 않습니다.")
+        return super().invoke(name, arguments)
+
+
+class TravelModeFlowTests(unittest.TestCase):
+    """Decision 2026-11-26: ask driving or walking with buttons, time each with its route API."""
+
+    def setUp(self) -> None:
+        self.settings = replace(
+            get_settings(), openai_api_key="", openai_model="", replan_limit=5, tmap_app_key="test-tmap"
+        )
+        self.now = datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL)
+
+    def agent(self, registry, settings=None):
+        return PlannerAgent(settings or self.settings, registry=registry, analyzer=None, now=lambda: self.now)
+
+    def test_mode_buttons_then_walking_route(self) -> None:
+        registry = FakeRegistry()
+        agent = self.agent(registry)
+
+        asked = agent.run(session_id="walk", message="판교역에서 약국")
+        self.assertEqual(asked["missing_fields"], ["travel_mode"])
+        self.assertIn("어떻게 이동하세요?", asked["clarification"])
+        self.assertEqual(
+            [(reply["label"], reply["value"]) for reply in asked["quick_replies"]],
+            [("🚗 자차", "차로 갈게요"), ("🚶 도보", "걸어서 갈게요")],
+        )
+
+        time_asked = agent.run(session_id="walk", message="걸어서 갈게요")
+        self.assertEqual(time_asked["parsed_request"]["travel_mode"], "walk")
+        self.assertIn("최대 몇 분까지 걸을 수 있으세요?", time_asked["clarification"])
+        self.assertEqual(
+            [reply["label"] for reply in time_asked["quick_replies"]], ["10분", "20분", "30분", "상관없음"]
+        )
+
+        # A bare "20분" answers the travel-time question; no confirmation is asked.
+        result = agent.run(session_id="walk", message="20분")
+        self.assertEqual(result["parsed_request"]["max_travel_seconds"], 1200)
+        self.assertEqual(result["selected_candidate"]["institution_id"], "C2")
+        self.assertEqual(result["selected_candidate"]["travel_mode"], "walk")
+        self.assertGreater(registry.calls["get_walking_route"], 0)
+        self.assertEqual(registry.calls["get_driving_route"], 0)
+        self.assertIn("예상 이동시간(도보): 15분", result["final_answer"])
+        self.assertEqual(build_plan_draft(result).travel_mode, "walk")
+
+    def test_mode_in_the_first_message_is_not_asked(self) -> None:
+        result = self.agent(FakeRegistry()).run(session_id="car", message="판교역에서 차로 20분 안에 갈 약국")
+        self.assertEqual(result["parsed_request"]["travel_mode"], "car")
+        self.assertIn("예상 이동시간(자차)", result["final_answer"])
+        self.assertEqual(build_plan_draft(result).travel_mode, "car")
+
+    def test_unsupported_mode_is_explained_and_asked_again(self) -> None:
+        result = self.agent(FakeRegistry()).run(session_id="bus", message="판교역에서 버스로 20분 안에 갈 약국")
+        self.assertNotIn("travel_mode", result["parsed_request"])
+        self.assertEqual(result["missing_fields"], ["travel_mode"])
+        self.assertTrue(result["final_answer"].startswith(travel_modes.UNSUPPORTED_NOTICE))
+        self.assertEqual(len(result["quick_replies"]), 2)
+
+    def test_switching_mode_keeps_other_conditions(self) -> None:
+        registry = FakeRegistry()
+        agent = self.agent(registry)
+        agent.run(session_id="switch", message="판교역에서 차로 20분 안에 갈 약국")
+        result = agent.run(session_id="switch", message="걸어서 가면?")
+
+        self.assertEqual(result["parsed_request"]["travel_mode"], "walk")
+        self.assertEqual(result["parsed_request"]["max_travel_seconds"], 1200)
+        self.assertEqual(registry.calls["search_place"], 1)
+        self.assertEqual(result["selected_candidate"]["institution_id"], "C2")
+        self.assertIn("예상 이동시간(도보)", result["final_answer"])
+
+    def test_without_tmap_key_walking_falls_back_to_driving(self) -> None:
+        registry = FakeRegistry()
+        settings = replace(self.settings, tmap_app_key="")
+        result = self.agent(registry, settings).run(session_id="nokey", message="판교역에서 걸어서 20분 안에 갈 약국")
+
+        self.assertEqual(result["parsed_request"]["travel_mode"], "car")
+        self.assertTrue(result["final_answer"].startswith(travel_modes.CAR_ONLY_NOTICE))
+        self.assertEqual(registry.calls["get_walking_route"], 0)
+
+    def test_too_close_place_offers_walking(self) -> None:
+        result = self.agent(TooCloseRegistry()).run(session_id="close", message="판교역에서 차로 20분 안에 갈 약국")
+
+        self.assertEqual(result["selected_candidate"]["institution_id"], "C2")
+        self.assertEqual(result["exclusions"][0]["route_error"], "ROUTE_TOO_CLOSE")
+        self.assertIn("후보1약국은(는) 출발지 바로 앞(5m 이내)", result["final_answer"])
+        self.assertTrue(result["final_answer"].endswith("대신하지 않습니다."))
+        self.assertEqual(result["quick_replies"], [{"label": "🚶 도보로 계산", "value": "걸어서 갈게요"}])
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from backend.app.agents import travel_modes
 from backend.app.agents.llm import OpenAIAnalyzer
 from backend.app.agents.parsing import SEOUL, interpret_llm_output
 from backend.app.agents.planner import PlannerAgent
@@ -41,7 +42,7 @@ from backend.app.config import PROJECT_ROOT, get_settings
 
 
 CASES_PATH = Path(__file__).with_name("eval_cases.json")
-FIELDS = ("origin", "type", "departure", "travel", "holiday", "department")
+FIELDS = ("origin", "type", "departure", "travel", "holiday", "department", "mode")
 
 
 class _NoTools:
@@ -102,6 +103,7 @@ def _actual(parsed: dict[str, Any], now: datetime) -> dict[str, Any]:
         "travel": seconds // 60 if isinstance(seconds, int) else None,
         "holiday": parsed.get("is_public_holiday"),
         "department": parsed.get("department"),
+        "mode": parsed.get("travel_mode"),
     }
 
 
@@ -148,7 +150,11 @@ def _analyze_llm_only(
         pending_minutes=list(case.get("pending_durations") or []),
         awaiting=list(case.get("awaiting") or []),
     )
-    merged = {**previous, **fields}
+    # Travel mode is rule-owned on the LLM path too (planner: interpret_llm_turn).
+    mode_fields = travel_modes.fields_from(case["message"])
+    merged = {**previous, **fields, **{k: v for k, v in mode_fields.items() if k == "travel_mode"}}
+    if mode_fields.get("travel_mode_unsupported"):
+        merged.pop("travel_mode", None)
     if merged.get("institution_type") == "pharmacy":
         merged.pop("department", None)
     # Same current-time default the planner applies when only the time is missing.
@@ -166,7 +172,8 @@ def run(mode: str) -> dict[str, Any]:
     spec = json.loads(CASES_PATH.read_text(encoding="utf-8"))
     default_now = datetime.fromisoformat(spec["now"]).astimezone(SEOUL)
     clock = {"now": default_now}
-    settings = get_settings()
+    # Walking is scored as configured, independent of the local .env.
+    settings = replace(get_settings(), tmap_app_key="eval")
     recorder: _RecordingAnalyzer | None = None
     if mode in {"llm", "llm-only"}:
         if not (settings.openai_api_key and settings.openai_model):

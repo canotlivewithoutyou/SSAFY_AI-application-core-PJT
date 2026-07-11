@@ -19,6 +19,7 @@ FIELD_LABELS = {
     "departure_at": "출발 날짜와 시각",
     "max_travel_seconds": "최대 이동시간",
     "department": "진료과",
+    "travel_mode": "이동수단(자차 또는 도보)",
 }
 
 Department = Literal[STANDARD + (ANY,)]  # type: ignore[valid-type]
@@ -161,6 +162,8 @@ ANALYSIS_INSTRUCTIONS = """\
   department any는 아직 확인 중인 항목에 진료과가 있고 그 질문에 상관없다고 답했을 때만 쓴다.
 - 날짜와 시각을 계산하지 않는다. 사용자가 말한 시·분·날짜 단어만 구성요소로 적는다.
 - 직전 질문이 한 항목만 물었고 사용자가 짧게 답하면 그 항목으로 해석한다.
+- 이동수단(차로·걸어서·버스 등)은 코드가 따로 읽는다. 이동수단만 말한 답('걸어서 갈게요')은 conditions이고
+  다른 항목은 모두 null이다. '차로', '걸어서' 같은 말을 출발지로 적지 않는다.
 
 예시 (실제 검증 문장과 다른 문장)
 - 보여준 후보 없음 / '광주송정역' → conditions, origin_place '광주송정역', selected_choices []
@@ -179,7 +182,7 @@ ANALYSIS_INSTRUCTIONS = """\
 
 CONTEXT_FIELDS = (
     "origin_query", "origin_name", "origin_address", "institution_type", "department",
-    "departure_at", "max_travel_seconds",
+    "departure_at", "max_travel_seconds", "travel_mode",
 )
 
 

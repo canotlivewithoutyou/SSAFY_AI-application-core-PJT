@@ -43,6 +43,7 @@ class EventPublishingTests(unittest.TestCase):
             openai_api_key="",
             openai_model="",
             replan_limit=5,
+            tmap_app_key="",
         )
         self.now = datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL)
 

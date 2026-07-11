@@ -8,7 +8,8 @@
     "holiday": "is_public_holiday",
     "department": "표준 진료과명(예: 소아청소년과, 비뇨의학과) | any(상관없음) | null",
     "note": "기대값은 단일 값, 허용 값 목록, 또는 {\"llm\": [...], \"rules\": [...]} 모드별 목록. null은 비워 두고 되묻기.",
-    "awaiting": "직전 턴에 되물은 필드(planner state의 missing_fields)"
+    "awaiting": "직전 턴에 되물은 필드(planner state의 missing_fields)",
+    "mode": "이동수단 car | walk | null(미지원 수단이나 말하지 않음)"
   },
   "cases": [
     {
@@ -1021,6 +1022,73 @@
       "last_question": "출발지와 기관 종류, 최대 이동시간을 알려 주세요. 시각을 생략하면 지금 출발로 확인해요.",
       "message": "네",
       "expect": {"origin": null, "type": null, "travel": null}
+    },
+    {
+      "id": "mode-walk-in-first-message",
+      "group": "travel_mode",
+      "previous": {},
+      "last_question": null,
+      "message": "창원중앙역에서 걸어서 15분 안에 갈 약국",
+      "expect": {"origin": "창원중앙역", "type": "pharmacy", "travel": 15, "mode": "walk"}
+    },
+    {
+      "id": "mode-car-in-first-message",
+      "group": "travel_mode",
+      "previous": {},
+      "last_question": null,
+      "message": "판교역에서 차로 20분 안에 병원",
+      "expect": {"origin": "판교역", "type": "hospital", "travel": 20, "mode": "car"}
+    },
+    {
+      "id": "mode-taxi-is-driving",
+      "group": "travel_mode",
+      "previous": {},
+      "last_question": null,
+      "message": "부산역에서 택시 타고 30분 안에 갈 약국",
+      "expect": {"origin": "부산역", "type": "pharmacy", "travel": 30, "mode": "car"}
+    },
+    {
+      "id": "mode-walk-button-answer",
+      "group": "travel_mode",
+      "previous": {"origin_query": "창원중앙역", "institution_type": "pharmacy"},
+      "awaiting": ["travel_mode"],
+      "last_question": "입력하신 출발지(창원중앙역)를 기준으로 찾을게요. 어떻게 이동하세요? 고른 이동수단의 실제 경로로 이동시간을 계산해요.",
+      "message": "걸어서 갈게요",
+      "expect": {"origin": "창원중앙역", "type": "pharmacy", "travel": null, "mode": "walk"}
+    },
+    {
+      "id": "mode-car-button-is-not-a-place",
+      "group": "travel_mode",
+      "previous": {"origin_query": "창원중앙역", "institution_type": "pharmacy"},
+      "awaiting": ["travel_mode"],
+      "last_question": "입력하신 출발지(창원중앙역)를 기준으로 찾을게요. 어떻게 이동하세요? 고른 이동수단의 실제 경로로 이동시간을 계산해요.",
+      "message": "차로 갈게요",
+      "expect": {"origin": "창원중앙역", "type": "pharmacy", "travel": null, "mode": "car"}
+    },
+    {
+      "id": "mode-bus-is-unsupported",
+      "group": "travel_mode",
+      "previous": {},
+      "last_question": null,
+      "message": "서면역에서 버스 타고 갈 약국 찾아줘",
+      "expect": {"origin": "서면역", "type": "pharmacy", "mode": null}
+    },
+    {
+      "id": "mode-bicycle-is-unsupported",
+      "group": "travel_mode",
+      "previous": {"origin_query": "해운대역", "institution_type": "pharmacy"},
+      "awaiting": ["travel_mode"],
+      "last_question": "입력하신 출발지(해운대역)를 기준으로 찾을게요. 어떻게 이동하세요? 고른 이동수단의 실제 경로로 이동시간을 계산해요.",
+      "message": "자전거로 갈 거야",
+      "expect": {"origin": "해운대역", "mode": null}
+    },
+    {
+      "id": "mode-switch-keeps-conditions",
+      "group": "travel_mode",
+      "previous": {"origin_query": "판교역", "institution_type": "pharmacy", "max_travel_seconds": 1200, "travel_mode": "car"},
+      "last_question": null,
+      "message": "걸어서 가면?",
+      "expect": {"origin": "판교역", "type": "pharmacy", "travel": 20, "mode": "walk"}
     }
   ]
 }

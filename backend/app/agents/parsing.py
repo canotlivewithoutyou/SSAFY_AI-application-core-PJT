@@ -13,7 +13,7 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
-from . import departments
+from . import departments, travel_modes
 
 
 SEOUL = timezone(timedelta(hours=9), name="Asia/Seoul")
@@ -439,7 +439,8 @@ def extract_explicit_fields(
     prior = previous or {}
     fields: dict[str, Any] = {}
     origin = _origin_query(message)
-    if origin is None and not prior.get("origin_query"):
+    if origin is None and not prior.get("origin_query") and not travel_modes.fields_from(message):
+        # A reply such as ``차 말고 걸어서`` answers the travel mode, not a place.
         origin = _bare_place(message)
         if origin is None and "origin" in (awaiting or ()) and re.fullmatch(
             r"(?:[\w·.-]+\s+)*[\w·.-]+(?:로|길|동|리)\s+\d+(?:-\d+)?(?:번지)?", message.strip()
@@ -499,6 +500,7 @@ def extract_explicit_fields(
 
     if "공휴일" in message:
         fields["is_public_holiday"] = True
+    fields.update(travel_modes.fields_from(message))
     return fields
 
 
@@ -748,7 +750,7 @@ def verify_llm_origin(
         return None
     if _compact(cleaned) not in _compact(message):
         return None
-    if _INSTITUTION_ONLY.fullmatch(_compact(cleaned)):
+    if _INSTITUTION_ONLY.fullmatch(_compact(cleaned)) or travel_modes.is_mode_only(cleaned):
         return None
     if _REQUEST_WORDS.search(cleaned):
         return None
@@ -852,6 +854,8 @@ def interpret_llm_turn(
         raw, message, previous=previous, now=now, pending_minutes=pending_minutes,
         awaiting=awaiting,
     )
+    # Travel mode is a rule-owned field: its words are few and explicit.
+    fields.update(travel_modes.fields_from(message))
     turn: dict[str, Any] = {
         "role": role,
         "fields": fields,

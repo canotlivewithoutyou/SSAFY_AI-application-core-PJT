@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from backend.app.agents import departments
+from backend.app.agents import departments, travel_modes
 from backend.app.agents.parsing import (
     interpret_llm_turn,
     extract_explicit_fields,
@@ -488,6 +488,46 @@ class DepartmentTests(unittest.TestCase):
         )
         self.assertNotIn("max_travel_seconds", fields)
         self.assertIn("max_travel_seconds", rejected)
+
+
+class TravelModeTests(unittest.TestCase):
+    """Decision 2026-11-26: driving and walking only; rules own this field."""
+
+    def test_mode_words(self) -> None:
+        cases = {
+            "차로 갈게요": {"travel_mode": "car"},
+            "창원중앙역에서 차로 20분 약국": {"travel_mode": "car"},
+            "택시 타고 갈래": {"travel_mode": "car"},
+            "걸어서 갈게요": {"travel_mode": "walk"},
+            "도보로 15분": {"travel_mode": "walk"},
+            "차 말고 걸어서": {"travel_mode": "walk"},
+            "걸어서 말고 차로": {"travel_mode": "car"},
+            "버스 타고 갈래": {"travel_mode_unsupported": True},
+            "자전거로 갈 거야": {"travel_mode_unsupported": True},
+            "교차로 근처 약국": {},
+            "창원 가로수길": {},
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(travel_modes.fields_from(message), expected)
+
+    def test_mode_answer_is_not_read_as_an_origin(self) -> None:
+        for message in ("걸어서 갈게요", "차 말고 걸어서", "차로"):
+            with self.subTest(message=message):
+                fields = extract_explicit_fields(message, awaiting=["origin", "travel_mode"])
+                self.assertNotIn("origin_query", fields)
+        self.assertIsNone(verify_llm_origin("차", "차로 갈게요", {}))
+        self.assertIsNone(verify_llm_origin("도보", "도보로 갈게요", {}))
+
+    def test_llm_turn_gets_the_mode_from_rules(self) -> None:
+        turn = interpret_llm_turn(
+            {"turn_role": "conditions"},
+            "걸어서 갈게요",
+            previous={"origin_query": "창원중앙역"},
+            now=datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL),
+            awaiting=["travel_mode"],
+        )
+        self.assertEqual(turn["fields"], {"travel_mode": "walk"})
 
 
 if __name__ == "__main__":
