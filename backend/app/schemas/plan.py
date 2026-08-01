@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 SEOUL = timezone(timedelta(hours=9), name="Asia/Seoul")
 InstitutionType = Literal["hospital", "pharmacy"]
+TravelMode = Literal["car", "walk"]
 
 
 def _as_seoul(value: datetime | None) -> datetime | None:
@@ -34,6 +35,7 @@ class PlanCreate(BaseModel):
     departure_at: datetime
     expected_arrival_at: datetime
     travel_duration_seconds: int = Field(ge=0)
+    travel_mode: TravelMode = Field(default="car", description="이동수단: car(자차) 또는 walk(도보)")
     operation_start: datetime | None = None
     operation_end: datetime | None = None
     selection_reason: str = Field(min_length=1, max_length=1000)
@@ -53,7 +55,7 @@ class PlanCreate(BaseModel):
     def validate_time_relationships(self) -> "PlanCreate":
         calculated = self.departure_at + timedelta(seconds=self.travel_duration_seconds)
         if abs((calculated - self.expected_arrival_at).total_seconds()) > 1:
-            raise ValueError("예상 도착 시각은 출발 시각 + 주행시간과 일치해야 합니다.")
+            raise ValueError("예상 도착 시각은 출발 시각 + 이동시간과 일치해야 합니다.")
         if self.visit_date != self.expected_arrival_at.date():
             raise ValueError("방문 날짜는 한국 표준시 기준 예상 도착 날짜와 같아야 합니다.")
         if (self.operation_start is None) != (self.operation_end is None):
@@ -80,6 +82,7 @@ class PlanUpdate(BaseModel):
     departure_at: datetime | None = None
     expected_arrival_at: datetime | None = None
     travel_duration_seconds: int | None = Field(default=None, ge=0)
+    travel_mode: TravelMode | None = None
     operation_start: datetime | None = None
     operation_end: datetime | None = None
     selection_reason: str | None = Field(default=None, min_length=1, max_length=1000)

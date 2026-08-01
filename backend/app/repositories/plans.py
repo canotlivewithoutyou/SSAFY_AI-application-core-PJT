@@ -23,6 +23,7 @@ PLAN_FIELDS = (
     "departure_at",
     "expected_arrival_at",
     "travel_duration_seconds",
+    "travel_mode",
     "operation_start",
     "operation_end",
     "selection_reason",

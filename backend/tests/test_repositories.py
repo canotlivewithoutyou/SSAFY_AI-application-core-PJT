@@ -34,6 +34,41 @@ def plan_data(departure_at: datetime) -> dict:
     }
 
 
+class TravelModeMigrationTests(unittest.TestCase):
+    def test_existing_plans_become_driving_plans(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as folder:
+            database_path = Path(folder) / "old.db"
+            # A database created before the travel_mode column existed.
+            connection = sqlite3.connect(database_path)
+            connection.execute(
+                "CREATE TABLE visit_plans (id INTEGER PRIMARY KEY AUTOINCREMENT, institution_type TEXT NOT NULL, "
+                "institution_id TEXT, institution_name TEXT NOT NULL, institution_address TEXT NOT NULL, "
+                "visit_date TEXT NOT NULL, origin_name TEXT NOT NULL, origin_longitude REAL NOT NULL, "
+                "origin_latitude REAL NOT NULL, destination_longitude REAL NOT NULL, "
+                "destination_latitude REAL NOT NULL, departure_at TEXT NOT NULL, expected_arrival_at TEXT NOT NULL, "
+                "travel_duration_seconds INTEGER NOT NULL, operation_start TEXT, operation_end TEXT, "
+                "selection_reason TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO visit_plans (institution_type, institution_name, institution_address, visit_date, "
+                "origin_name, origin_longitude, origin_latitude, destination_longitude, destination_latitude, "
+                "departure_at, expected_arrival_at, travel_duration_seconds, selection_reason, created_at, updated_at) "
+                "VALUES ('pharmacy', '옛약국', '주소', '2026-11-19', '판교역', 127.1, 37.3, 127.2, 37.4, "
+                "'2026-11-19T21:00:00+09:00', '2026-11-19T21:10:00+09:00', 600, '근거', 'now', 'now')"
+            )
+            connection.commit()
+            connection.close()
+
+            initialize_database(database_path)
+            departure = datetime(2026, 11, 20, 21, 0, tzinfo=SEOUL)
+            walked = plans.create_plan(database_path, {**plan_data(departure), "travel_mode": "walk"})
+
+            self.assertEqual(plans.get_plan(database_path, 1)["travel_mode"], "car")
+            self.assertEqual(walked["travel_mode"], "walk")
+
+
 class RepositoryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
