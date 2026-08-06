@@ -1,4 +1,4 @@
-"""Definitions and runtime registry for the four required external API Tools."""
+"""Definitions and runtime registry for the external API Tools."""
 
 from __future__ import annotations
 
@@ -20,6 +20,16 @@ COMMON_FAILURE_CODES = (
     "INVALID_UPSTREAM_RESPONSE",
     "NO_RESULT",
 )
+
+_COORDINATE = {
+    "type": "object",
+    "properties": {
+        "longitude": {"type": "number"},
+        "latitude": {"type": "number"},
+    },
+    "required": ["longitude", "latitude"],
+    "additionalProperties": False,
+}
 
 
 TOOL_SPECS = (
@@ -127,7 +137,62 @@ TOOL_SPECS = (
             "distance_meters": "integer | null",
             "departure_at": "date-time",
         },
-        failure_codes=COMMON_FAILURE_CODES + ("PAST_DEPARTURE", "ROUTE_UNAVAILABLE"),
+        failure_codes=COMMON_FAILURE_CODES + ("PAST_DEPARTURE", "ROUTE_UNAVAILABLE", "ROUTE_TOO_CLOSE"),
+    ),
+    ToolSpec(
+        name="get_driving_routes",
+        use_when="지금 출발하는 자동차 이동에서 여러 후보 기관까지의 예상 주행시간을 한 번에 비교할 때 사용한다.",
+        description=(
+            "카카오모빌리티 다중 목적지 길찾기로 최대 30곳의 현재 교통 기준 주행시간을 받는다. "
+            "출발 시각을 받지 않으므로 미래 출발에는 쓰지 않는다. 반경 10km 밖 목적지는 그 행만 실패한다."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "origin": _COORDINATE,
+                "destinations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 30,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "key": {"type": "string"},
+                            "longitude": {"type": "number"},
+                            "latitude": {"type": "number"},
+                        },
+                        "required": ["key", "longitude", "latitude"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["origin", "destinations"],
+            "additionalProperties": False,
+        },
+        output_schema={
+            "mode": "current",
+            "routes": "{key, ok, result_code, duration_seconds, distance_meters}[]",
+        },
+        failure_codes=COMMON_FAILURE_CODES,
+    ),
+    ToolSpec(
+        name="get_walking_route",
+        use_when="이동수단이 도보이고 기관 좌표가 확정되어 걸어서 가는 예상 시간이 필요할 때 사용한다.",
+        description="TMAP 보행자 경로안내로 보행 경로의 소요시간과 거리를 받는다. 보행은 교통 상황과 무관해 출발 시각을 받지 않는다.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "origin": _COORDINATE,
+                "destination": _COORDINATE,
+            },
+            "required": ["origin", "destination"],
+            "additionalProperties": False,
+        },
+        output_schema={
+            "duration_seconds": "integer",
+            "distance_meters": "integer | null",
+        },
+        failure_codes=COMMON_FAILURE_CODES + ("ROUTE_UNAVAILABLE",),
     ),
 )
 

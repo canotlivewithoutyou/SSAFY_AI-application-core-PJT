@@ -192,6 +192,89 @@ class ExternalToolHandlerTests(unittest.TestCase):
         self.assertNotIn("departure_time", http.calls[0]["params"])
         self.assertEqual(http.calls[1]["params"]["departure_time"], "202611191100")
 
+    def test_driving_route_within_five_meters_is_too_close(self) -> None:
+        http = RoutingGet([("/directions", FakeResponse(payload={"routes": [{"result_code": 104}]}))])
+        now = datetime(2026, 11, 19, 10, 0, tzinfo=SEOUL)
+        result = ExternalToolHandlers(self.settings, http_get=http, now=lambda: now).get_driving_route(
+            origin={"longitude": 127.11, "latitude": 37.39},
+            destination={"longitude": 127.11001, "latitude": 37.39001},
+            departure_at="2026-11-19T10:00:00+09:00",
+        )
+        self.assertEqual(result.error.code, "ROUTE_TOO_CLOSE")
+
+    def test_multi_destination_routes_keep_failed_rows(self) -> None:
+        calls = []
+
+        def http_post(url, **kwargs):
+            calls.append({"url": url, **kwargs})
+            return FakeResponse(payload={"routes": [
+                {"key": "A", "result_code": 0, "summary": {"duration": 438, "distance": 2418}},
+                {"key": "FAR", "result_code": 304, "result_msg": "반경 밖"},
+            ]})
+
+        result = ExternalToolHandlers(self.settings, http_post=http_post).get_driving_routes(
+            origin={"longitude": 128.68, "latitude": 35.22},
+            destinations=[
+                {"key": "A", "longitude": 128.69, "latitude": 35.24},
+                {"key": "FAR", "longitude": 126.97, "latitude": 37.56},
+            ],
+        )
+
+        self.assertTrue(result.ok)
+        self.assertEqual(
+            [(row["key"], row["ok"], row["duration_seconds"]) for row in result.data["routes"]],
+            [("A", True, 438), ("FAR", False, None)],
+        )
+        self.assertTrue(calls[0]["url"].endswith("/v1/destinations/directions"))
+        self.assertEqual(calls[0]["json"]["radius"], 10000)
+        self.assertEqual(calls[0]["json"]["destinations"][1], {"key": "FAR", "x": "126.97", "y": "37.56"})
+
+    def test_multi_destination_rejects_more_than_thirty(self) -> None:
+        many = [{"key": str(i), "longitude": 128.6, "latitude": 35.2} for i in range(31)]
+        result = ExternalToolHandlers(self.settings).get_driving_routes(
+            origin={"longitude": 128.6, "latitude": 35.2}, destinations=many
+        )
+        self.assertEqual(result.error.code, "INVALID_INPUT")
+
+    def test_walking_route_reads_total_time_and_maps_upstream_errors(self) -> None:
+        settings = replace(self.settings, tmap_app_key="test-tmap")
+        responses = [
+            FakeResponse(payload={"type": "FeatureCollection", "features": [
+                {"type": "Feature", "properties": {"totalTime": 1480, "totalDistance": 1810, "pointType": "SP"}},
+            ]}),
+            FakeResponse(payload={"error": {"code": "3102", "message": "NoServiceArea"}}, status_code=400),
+            FakeResponse(payload={"error": {"code": "INVALID_API_KEY"}}, status_code=403),
+        ]
+        calls = []
+
+        def http_post(url, **kwargs):
+            calls.append({"url": url, **kwargs})
+            return responses.pop(0)
+
+        handlers = ExternalToolHandlers(settings, http_post=http_post)
+        coordinates = {
+            "origin": {"longitude": 128.6811, "latitude": 35.2280},
+            "destination": {"longitude": 128.6888, "latitude": 35.2410},
+        }
+        found = handlers.get_walking_route(**coordinates)
+        no_area = handlers.get_walking_route(**coordinates)
+        bad_key = handlers.get_walking_route(**coordinates)
+
+        self.assertEqual(found.data["duration_seconds"], 1480)
+        self.assertEqual(found.data["distance_meters"], 1810)
+        self.assertEqual(calls[0]["headers"]["appKey"], "test-tmap")
+        self.assertEqual(calls[0]["json"]["startX"], "128.6811")
+        self.assertEqual(no_area.error.code, "ROUTE_UNAVAILABLE")
+        self.assertIn("3102", no_area.error.message)
+        self.assertEqual(bad_key.error.code, "UPSTREAM_HTTP_ERROR")
+
+    def test_walking_route_without_key_is_a_missing_setting(self) -> None:
+        result = ExternalToolHandlers(replace(self.settings, tmap_app_key="")).get_walking_route(
+            origin={"longitude": 128.68, "latitude": 35.22},
+            destination={"longitude": 128.69, "latitude": 35.24},
+        )
+        self.assertEqual(result.error.code, "MISSING_API_KEY")
+
     def test_missing_keys_return_failure_envelope(self) -> None:
         handlers = ExternalToolHandlers(
             replace(self.settings, kakao_rest_api_key="", nmc_service_key="")

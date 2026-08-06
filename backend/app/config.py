@@ -52,6 +52,8 @@ class Settings:
     openai_model: str
     kakao_rest_api_key: str
     nmc_service_key: str
+    # Optional: walking routes only. Without it the planner offers driving only.
+    tmap_app_key: str = ""
 
     def integration_status(self) -> dict[str, bool]:
         """Return presence flags only; never return credential values."""
@@ -60,6 +62,7 @@ class Settings:
             "llm": bool(self.openai_api_key and self.openai_model),
             "kakao": bool(self.kakao_rest_api_key),
             "medical_data": bool(self.nmc_service_key),
+            "walking_route": bool(self.tmap_app_key),
         }
 
     def missing_integration_settings(self) -> list[str]:
@@ -97,6 +100,7 @@ def get_settings() -> Settings:
         openai_model=_text("OPENAI_MODEL"),
         kakao_rest_api_key=_text("KAKAO_REST_API_KEY"),
         nmc_service_key=_text("NMC_SERVICE_KEY"),
+        tmap_app_key=_text("TMAP_APP_KEY"),
     )
 
 

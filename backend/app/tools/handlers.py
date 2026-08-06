@@ -20,6 +20,12 @@ from .contracts import ToolResult, failure, success
 SEOUL = timezone(timedelta(hours=9), name="Asia/Seoul")
 KAKAO_LOCAL_URL = "https://dapi.kakao.com/v2/local/search/keyword.json"
 KAKAO_ROUTE_BASE_URL = "https://apis-navi.kakaomobility.com/v1"
+TMAP_PEDESTRIAN_URL = "https://apis.openapi.sk.com/tmap/routes/pedestrian?version=1"
+# Kakao multi-destination directions limits (checked with real calls 2026-11-26).
+KAKAO_MAX_DESTINATIONS = 30
+KAKAO_MAX_RADIUS_METERS = 10000
+# Kakao result code: origin and destination are within 5 m.
+KAKAO_TOO_CLOSE_CODE = 104
 NMC_HOSPITAL_BASE_URL = (
     "https://apis.data.go.kr/B552657/HsptlAsembySearchService"
 )
@@ -163,10 +169,12 @@ class ExternalToolHandlers:
         settings: Settings,
         *,
         http_get: Callable[..., Any] = requests.get,
+        http_post: Callable[..., Any] = requests.post,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         self.settings = settings
         self.http_get = http_get
+        self.http_post = http_post
         self.now = now or (lambda: datetime.now(SEOUL))
 
     def _json_get(
@@ -196,6 +204,35 @@ class ExternalToolHandlers:
         if not isinstance(payload, dict):
             return None, failure("INVALID_UPSTREAM_RESPONSE", "외부 API 응답 형식이 올바르지 않습니다.")
         return payload, None
+
+    def _post(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        body: Mapping[str, Any],
+    ) -> tuple[Any | None, ToolResult | None]:
+        """POST JSON and return the response object; the caller reads the status."""
+        try:
+            response = self.http_post(
+                url,
+                headers=dict(headers),
+                json=dict(body),
+                timeout=self.settings.upstream_timeout_seconds,
+            )
+        except requests.Timeout:
+            return None, failure("UPSTREAM_TIMEOUT", "외부 API 응답 시간이 초과됐습니다.")
+        except requests.RequestException:
+            return None, failure("UPSTREAM_UNAVAILABLE", "외부 API에 연결할 수 없습니다.")
+        return response, None
+
+    @staticmethod
+    def _json_body(response: Any) -> dict[str, Any] | None:
+        try:
+            payload = response.json()
+        except (TypeError, ValueError):
+            return None
+        return payload if isinstance(payload, dict) else None
 
     def _xml_get(
         self,
@@ -494,6 +531,11 @@ class ExternalToolHandlers:
         if not isinstance(route, dict):
             return failure("ROUTE_UNAVAILABLE", "차량 경로 결과가 없습니다.")
         result_code = _number(route.get("result_code"), int)
+        if result_code == KAKAO_TOO_CLOSE_CODE:
+            return failure(
+                "ROUTE_TOO_CLOSE",
+                "출발지와 기관이 5m 이내라 차량 경로를 계산하지 않습니다.",
+            )
         if result_code != 0:
             return failure(
                 "ROUTE_UNAVAILABLE",
@@ -516,5 +558,135 @@ class ExternalToolHandlers:
                     if use_future
                     else "Kakao Mobility directions"
                 ),
+            }
+        )
+
+    def get_driving_routes(
+        self,
+        *,
+        origin: Mapping[str, float],
+        destinations: list[Mapping[str, Any]],
+    ) -> ToolResult:
+        """One origin to up to 30 destinations, departing now (Kakao multi-destination).
+
+        The upstream API takes no departure time, so callers use this only for
+        a departure that is effectively now. A destination outside the 10 km
+        radius or without a route comes back with ``ok: false`` on its own row.
+        """
+        if not self.settings.kakao_rest_api_key:
+            return failure("MISSING_API_KEY", "KAKAO_REST_API_KEY 설정이 필요합니다.")
+        if not 1 <= len(destinations) <= KAKAO_MAX_DESTINATIONS:
+            return failure("INVALID_INPUT", f"목적지는 1~{KAKAO_MAX_DESTINATIONS}곳이어야 합니다.")
+        try:
+            body = {
+                "origin": {"x": str(float(origin["longitude"])), "y": str(float(origin["latitude"]))},
+                "destinations": [
+                    {
+                        "key": str(item["key"]),
+                        "x": str(float(item["longitude"])),
+                        "y": str(float(item["latitude"])),
+                    }
+                    for item in destinations
+                ],
+                "radius": KAKAO_MAX_RADIUS_METERS,
+                "priority": "TIME",
+            }
+        except (KeyError, TypeError, ValueError):
+            return failure("INVALID_INPUT", "출발지와 목적지 좌표가 올바르지 않습니다.")
+        response, error = self._post(
+            f"{KAKAO_ROUTE_BASE_URL}/destinations/directions",
+            headers={
+                "Authorization": f"KakaoAK {self.settings.kakao_rest_api_key}",
+                "Content-Type": "application/json",
+            },
+            body=body,
+        )
+        if error:
+            return error
+        if not getattr(response, "ok", False):
+            return failure("UPSTREAM_HTTP_ERROR", _safe_upstream_message(response))
+        payload = self._json_body(response)
+        if payload is None or not isinstance(payload.get("routes"), list):
+            return failure("INVALID_UPSTREAM_RESPONSE", "다중 목적지 길찾기 응답을 해석할 수 없습니다.")
+        routes: list[dict[str, Any]] = []
+        for route in payload["routes"]:
+            if not isinstance(route, dict):
+                continue
+            summary = route.get("summary") if isinstance(route.get("summary"), dict) else {}
+            code = _number(route.get("result_code"), int)
+            duration = _number(summary.get("duration"), int)
+            found = code == 0 and duration is not None
+            routes.append(
+                {
+                    "key": str(route.get("key")),
+                    "ok": found,
+                    "result_code": code,
+                    "duration_seconds": duration if found else None,
+                    "distance_meters": _number(summary.get("distance"), int) if found else None,
+                }
+            )
+        return success(
+            {
+                "mode": "current",
+                "routes": routes,
+                "source": "Kakao Mobility multi-destination directions",
+            }
+        )
+
+    def get_walking_route(
+        self,
+        *,
+        origin: Mapping[str, float],
+        destination: Mapping[str, float],
+    ) -> ToolResult:
+        """Walking time from TMAP pedestrian routes. Walking does not depend on traffic."""
+        if not self.settings.tmap_app_key:
+            return failure("MISSING_API_KEY", "TMAP_APP_KEY 설정이 필요합니다.")
+        try:
+            body = {
+                "startX": str(float(origin["longitude"])),
+                "startY": str(float(origin["latitude"])),
+                "endX": str(float(destination["longitude"])),
+                "endY": str(float(destination["latitude"])),
+                "startName": "출발지",
+                "endName": "도착지",
+                "reqCoordType": "WGS84GEO",
+                "resCoordType": "WGS84GEO",
+            }
+        except (KeyError, TypeError, ValueError):
+            return failure("INVALID_INPUT", "출발지와 목적지 좌표가 올바르지 않습니다.")
+        response, error = self._post(
+            TMAP_PEDESTRIAN_URL,
+            headers={
+                "appKey": self.settings.tmap_app_key,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            body=body,
+        )
+        if error:
+            return error
+        payload = self._json_body(response)
+        if not getattr(response, "ok", False):
+            # TMAP answers 400 with {"error": {"code": ...}} for an unroutable
+            # point (e.g. 3102 no service area); other statuses are upstream errors.
+            upstream = (payload or {}).get("error")
+            if getattr(response, "status_code", None) == 400 and isinstance(upstream, dict):
+                return failure(
+                    "ROUTE_UNAVAILABLE",
+                    f"도보 경로를 확인할 수 없습니다 (TMAP 오류 코드 {upstream.get('code') or '미제공'}).",
+                )
+            return failure("UPSTREAM_HTTP_ERROR", _safe_upstream_message(response))
+        features = (payload or {}).get("features")
+        first = features[0] if isinstance(features, list) and features else None
+        properties = first.get("properties") if isinstance(first, dict) else None
+        duration = _number((properties or {}).get("totalTime"), int)
+        if duration is None:
+            return failure("ROUTE_UNAVAILABLE", "도보 경로에 예상 소요시간이 없습니다.")
+        return success(
+            {
+                "duration_seconds": duration,
+                "distance_meters": _number(properties.get("totalDistance"), int),
+                "source": "TMAP pedestrian route",
             }
         )

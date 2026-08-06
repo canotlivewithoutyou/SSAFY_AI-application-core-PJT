@@ -41,7 +41,7 @@ class APIContractTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.database_path = Path(self.temp.name) / "api-test.db"
         initialize_database(self.database_path)
-        self.settings = replace(get_settings(), database_path=self.database_path)
+        self.settings = replace(get_settings(), database_path=self.database_path, tmap_app_key="")
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -69,7 +69,7 @@ class APIContractTests(unittest.TestCase):
         self.assertEqual(health["database"], "ready")
 
         tools = complete_without_await(health_api.tool_catalog(self.settings))
-        self.assertEqual(len(tools["tools"]), 4)
+        self.assertEqual(len(tools["tools"]), 6)
         self.assertTrue(all(tool["implemented"] for tool in tools["tools"]))
 
         graph = complete_without_await(health_api.graph_structure(self.settings))

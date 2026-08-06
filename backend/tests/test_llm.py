@@ -47,7 +47,7 @@ class LLMToolSelectionTests(unittest.TestCase):
         result = analyzer.probe("성남 판교역에서 출발할래", build_registry(settings))
 
         self.assertEqual(model.tool_choice, "auto")
-        self.assertEqual(len(model.tools), 4)
+        self.assertEqual(len(model.tools), 6)
         self.assertEqual(result["tool_calls"][0]["name"], "search_place")
         search_schema = next(
             item for item in model.tools if item["function"]["name"] == "search_place"
