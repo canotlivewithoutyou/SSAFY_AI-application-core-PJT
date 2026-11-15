@@ -16,7 +16,7 @@ from backend.app.database import initialize_database
 from backend.app.events import EventBus, EventType, ExecutionEvent, sanitize_payload
 from backend.app.repositories.logs import list_events, record_event
 from backend.app.services.trace import summarize_request_events
-from backend.tests.test_planner import SEOUL, FakeRegistry, RuleAnalyzer
+from backend.tests.test_planner import SEOUL, FakeRegistry
 
 
 PLANNER_SOURCE = Path(__file__).resolve().parents[1] / "app" / "agents" / "planner.py"
@@ -53,7 +53,7 @@ class EventPublishingTests(unittest.TestCase):
         return PlannerAgent(
             settings or self.settings,
             registry=registry or FakeRegistry(),
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
             publisher=publisher,
         )

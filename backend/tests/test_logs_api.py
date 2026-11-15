@@ -23,7 +23,7 @@ from backend.app.repositories import logs as repository
 from backend.app.schemas.chat import ChatRequest
 from backend.app.services.chat import handle_chat
 from backend.tests.test_api import complete_without_await
-from backend.tests.test_planner import SEOUL, FakeRegistry, RuleAnalyzer
+from backend.tests.test_planner import SEOUL, FakeRegistry
 
 
 MESSAGE = "성남 판교역에서 오늘 21시에 출발해 차로 20분 안에 갈 약국 찾아줘"
@@ -50,7 +50,7 @@ class SessionTraceTests(unittest.TestCase):
         self.agent = PlannerAgent(
             self.settings,
             registry=self.registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL),
             publisher=self.bus,
         )

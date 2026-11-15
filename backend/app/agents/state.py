@@ -27,6 +27,8 @@ class PlannerState(TypedDict, total=False):
     analysis_reason: str
     plan: list[str]
     missing_fields: list[str]
+    origin_choices: list[dict[str, Any]]
+    pending_time_pair: list[int]
     candidates: list[dict[str, Any]]
     candidate_basis: str
     candidate_index: int

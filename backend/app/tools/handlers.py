@@ -101,20 +101,26 @@ def _region_key(address: str) -> str:
     return " ".join(parts[:2]) if parts else ""
 
 
-def _looks_ambiguous(query: str, candidates: list[dict[str, Any]]) -> bool:
-    if len(candidates) < 2:
-        return False
-    regions = {_region_key(str(item.get("address") or "")) for item in candidates}
-    regions.discard("")
-    if len(regions) <= 1:
-        return False
-    query_tokens = [token for token in query.replace(",", " ").split() if len(token) >= 2]
-    matching_regions = {
-        region
-        for region in regions
-        if any(token in region or region in token for token in query_tokens)
-    }
-    return len(matching_regions) != 1
+def _rank_places(query: str, candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """Use an explicit region and an exact place name before accepting a keyword hit."""
+    tokens = query.replace(",", " ").split()
+    regional = [
+        item for item in candidates
+        if any(len(token) >= 2 and token in _region_key(item["address"]) for token in tokens)
+    ]
+    pool = regional or candidates
+    compact = "".join(tokens)
+    exact = []
+    for item in pool:
+        region = _region_key(item["address"])
+        local_name = "".join(token for token in tokens if token not in region)
+        name = "".join(item["name"].split())
+        if name in (compact, local_name) or compact == "".join(item["address"].split()):
+            exact.append(item)
+    regions = {_region_key(item["address"]) for item in pool if item["address"]}
+    if len(exact) == 1 and (len(regions) <= 1 or compact == "".join(exact[0]["address"].split())):
+        return exact + [item for item in pool if item != exact[0]], False
+    return pool, len(pool) > 1
 
 
 def _parse_visit_date(value: str) -> date | None:
@@ -268,11 +274,12 @@ class ExternalToolHandlers:
         if not candidates:
             return failure("NO_RESULT", "일치하는 장소를 찾지 못했습니다.")
 
+        candidates, ambiguous = _rank_places(search_query, candidates)
         return success(
             {
                 "query": query,
                 "resolved_query": search_query,
-                "ambiguous": _looks_ambiguous(query, candidates),
+                "ambiguous": ambiguous,
                 "candidates": candidates,
                 "source": "Kakao Local keyword search",
             }

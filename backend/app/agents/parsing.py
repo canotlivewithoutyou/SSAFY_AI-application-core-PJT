@@ -1,8 +1,10 @@
-"""Deterministic extraction used alongside the LLM analysis result.
+"""Validation of the LLM's turn judgment, date arithmetic, and the rule fallback.
 
-Rules cover safety-critical numeric and temporal fields so a model omission does
-not silently invent a value. The LLM may fill natural-language gaps, while an
-explicit value in the user's latest message always wins.
+The LLM decides what a message means in the conversation. Code here checks that
+decision against what the service showed (candidate numbers, the question being
+answered) and against evidence in the message, and computes dates. The explicit
+rule extraction runs only when the LLM is unavailable or fails; it never
+overrides a validated LLM judgment.
 """
 
 from __future__ import annotations
@@ -46,11 +48,24 @@ _CONNECTIVE_TOKEN = re.compile(
 # ``출발지는 수원역이고``, ``청주역입니다``, ``마산역으로 바꿔줘``.
 _CLAUSE_ENDING = re.compile(r"(.+?)(?:이고요|이고|이며|이야|입니다|이에요|예요|이요|야)")
 _DIRECTION_ENDING = re.compile(r"(.+?)(?:으로|로)")
-_CHANGE_VERB = re.compile(r"(?:바꿔|바꾸|변경|수정|해\s*줘|할게|할래)")
+_CHANGE_VERB = re.compile(r"(?:바꿔|바꾸|변경|수정|재설정|초기화|해\s*줘|할게|할래)")
+_RESET_ORIGIN = re.compile(
+    r"(?:(?:음+|아|아니|그럼|그냥|잠깐|저기)[,\s]+)*"
+    r"(?:(?:거기|여기|그\s*(?:곳|장소))\s*(?:말고|말구|대신)\s*)?"
+    r"출발\s*(?:지|위치|장소)(?:를|을|는|만)?\s*"
+    r"(?:(?:다시|새로|다른\s*곳으로)\s*)?"
+    r"(?:(?:재설정|초기화|설정|변경|수정)(?:할래|하고\s*싶어|해\s*줘|해|할게)?|"
+    r"바꾸고\s*싶어|바꿀래|바꿔(?:\s*줘)?)"
+    r"(?:요)?[.!?]*"
+)
+
+
+def requests_origin_reset(message: str) -> bool:
+    return _RESET_ORIGIN.fullmatch(message.strip()) is not None
 # Conjugated forms only, so place names such as 가산디지털단지역, 갈매역 and
 # 이동읍 are not mistaken for verbs.
 _STOP_VERB = re.compile(
-    r"(?:바꿔|바꾸|변경|수정|찾아|알려)\S*|갈(?:거|게|래|건|까)\S*|가(?:려|고|요|는)\S*|"
+    r"(?:바꿔|바꾸|변경|수정|재설정|초기화|찾아|알려)\S*|갈(?:거|게|래|건|까)\S*|가(?:려|고|요|는)\S*|"
     r"출발(?:할|해|하)\S*|이동(?:할|해|하)\S*|해줘\S*"
 )
 
@@ -72,6 +87,15 @@ _CHULBAL_PATTERN = re.compile(r"([^.,!?\n]+?)\s+출발(?=\s|$|[,.!?])")
 _LABEL_PATTERN = re.compile(
     r"출발\s*(?:지|위치|장소)\s*(?:는|은|가|를|을|이)?\s*[:=]?\s*([^,.!?\n]+)"
 )
+_DURATION = (
+    r"(?:(\d{1,2}|한|두|세|네)\s*시간(?:\s*(반)|\s*(\d{1,2})\s*분)?|(\d{1,3})\s*분)"
+)
+_DURATION_PATTERN = re.compile(_DURATION)
+_LIMIT_PREFIX = r"(?:최대|(?:이동|주행)\s*시간(?:은|는|이|을)?\s*(?:최대)?)\s*[:：]?\s*"
+_LABELLED_LIMIT = re.compile(_LIMIT_PREFIX + _DURATION)
+_RELATIVE_TIME = re.compile(
+    r"(?<!\w)" + _DURATION + r"\s*(?:뒤|후|있다가|지나서)(?:에)?(?!\w)"
+)
 
 
 def _strip_leading_noise(value: str) -> str:
@@ -81,10 +105,28 @@ def _strip_leading_noise(value: str) -> str:
     return " ".join(tokens)
 
 
+def _ends_like_a_request(value: str) -> bool:
+    """True for a phrase that ends as a sentence (``다시 정할래``, ``골라 줘``).
+
+    Checks the grammatical shape of the last word, not a list of verbs: a
+    syllable with a final ㄹ followed by 래/게/까, or a 줘 ending.
+    """
+
+    last = value.split()[-1] if value.split() else ""
+    last = re.sub(r"요$", "", last)
+    if last.endswith("줘"):
+        return True
+    if len(last) >= 2 and last[-1] in "래게까":
+        code = ord(last[-2]) - 0xAC00
+        return 0 <= code < 11172 and code % 28 == 8  # final consonant ㄹ
+    return False
+
+
 def _clean_origin(raw: str) -> str | None:
     value = raw.strip(" ,.!?\"'“”")
     value = re.sub(r"^(?:나는|저는|제가|우리는)\s+", "", value)
     value = re.sub(r"^(?:출발지는?|장소는?)\s*", "", value)
+    value = _RELATIVE_TIME.sub(" ", value)
     value = _strip_leading_noise(value)
     tokens = value.split()
     connectives = [i for i, token in enumerate(tokens) if _CONNECTIVE_TOKEN.fullmatch(token)]
@@ -92,7 +134,11 @@ def _clean_origin(raw: str) -> str | None:
         value = " ".join(tokens[connectives[-1] + 1 :])
     if not value or len(value) > 30 or len(value.split()) > 6:
         return None
-    if _SCOPE_SUFFIX.search(value) or value in _DEICTIC_PLACES:
+    if _ends_like_a_request(value):
+        return None
+    if _LABELLED_LIMIT.search(value):
+        return None
+    if _SCOPE_SUFFIX.search(value) or value in _DEICTIC_PLACES or _DURATION_PATTERN.fullmatch(value):
         return None
     return value
 
@@ -103,7 +149,7 @@ def _cut_labelled_clause(text: str) -> str:
     tokens = text.split()
     kept: list[str] = []
     for index, token in enumerate(tokens):
-        if kept and _STOP_VERB.fullmatch(token):
+        if _STOP_VERB.fullmatch(token):
             break
         ending = _CLAUSE_ENDING.fullmatch(token)
         if ending:
@@ -151,38 +197,74 @@ _NOT_A_PLACE = re.compile(
 
 
 _KOREAN_COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4}
-_DURATION = (
-    r"(?:(\d{1,2}|한|두|세|네)\s*시간(?:\s*(반)|\s*(\d{1,2})\s*분)?|(\d{1,3})\s*분)"
-)
-_DURATION_PATTERN = re.compile(_DURATION)
 # ``20분 안에``, ``15분 내로``, ``1시간 반 이내``, ``20분 거리``.
 _LIMIT_AFTER = re.compile(r"\s*(?:정도\s*|쯤\s*)?(?:안|이내|이하|내|거리)")
+_LIMIT_BEFORE = re.compile(_LIMIT_PREFIX + r"$")
+_OFFSET_AFTER = re.compile(r"\s*(?:뒤|후|있다가|지나서)")
 # A reply that is only a duration: ``20분``, ``한 시간이요``, ``차로 30분 정도``.
 _BARE_DURATION = re.compile(
     r"\s*(?:차로\s*)?" + _DURATION + r"\s*(?:이요|요|정도|쯤|까지)?\s*[.!]?\s*"
 )
 
 
-def _duration_minutes(match: re.Match[str]) -> int:
+def _duration_minutes(match: re.Match[str], *, capped: bool = True) -> int:
     hours, half, extra, minutes = match.groups()
     if minutes is not None:
         total = int(minutes)
     else:
         total = (_KOREAN_COUNTS.get(hours) or int(hours)) * 60
         total += 30 if half else int(extra or 0)
-    return min(total, MAX_TRAVEL_MINUTES)
+    return min(total, MAX_TRAVEL_MINUTES) if capped else total
+
+
+def ambiguous_time_pair(message: str) -> list[int]:
+    """Find two adjacent durations whose roles the sentence leaves unspecified."""
+    matches = list(_DURATION_PATTERN.finditer(message))
+    if len(matches) != 2 or _CLOCK_EVIDENCE.search(message):
+        return []
+    first, second = matches
+    if not re.fullmatch(r"[\s,，/·]*", message[first.end():second.start()]):
+        return []
+    for match in matches:
+        after = message[match.end():]
+        if _LIMIT_BEFORE.search(message[:match.start()]) or _LIMIT_AFTER.match(after) or _OFFSET_AFTER.match(after):
+            return []
+    return [_duration_minutes(match, capped=False) for match in matches]
+
+
+def time_choice_fields(message: str, minutes: list[int], now: datetime) -> dict[str, Any]:
+    # Allow an institution in the same reply ("병원, 둘 다요").
+    label = re.sub(r"(?:병원|약국)(?:으로요|으로|이요)?", "", message)
+    label = re.sub(r"[\s,.!?，]", "", label)
+    label = re.sub(r"(?:이에요|예요|이요|요)$", "", label)
+    choice = {
+        "1": 1, "1번": 1, "이동": 1, "이동시간": 1, "이동시간만": 1,
+        "2": 2, "2번": 2, "출발": 2, "출발시간": 2, "출발시각": 2, "출발만": 2,
+        "3": 3, "3번": 3, "둘다": 3, "둘모두": 3, "모두": 3,
+    }.get(label)
+    fields: dict[str, Any] = {}
+    if choice in (1, 3):
+        fields["max_travel_seconds"] = min(minutes[0], MAX_TRAVEL_MINUTES) * 60
+    if choice in (2, 3):
+        fields["departure_at"] = now + timedelta(minutes=minutes[1])
+    return fields
 
 
 def _travel_limit_minutes(message: str, awaiting: Sequence[str]) -> int | None:
     for match in _DURATION_PATTERN.finditer(message):
-        if _LIMIT_AFTER.match(message[match.end() :]):
+        after = message[match.end() :]
+        if _OFFSET_AFTER.match(after):
+            continue
+        if _LIMIT_AFTER.match(after) or _LIMIT_BEFORE.search(message[:match.start()]):
             return _duration_minutes(match)
     # Decision 2026-11-23: a bare ``20분`` is a travel limit only when the
     # previous turn asked for one; otherwise leave it empty and ask.
     if "max_travel_seconds" in awaiting:
-        bare = _BARE_DURATION.fullmatch(message)
-        if bare:
-            return _duration_minutes(bare)
+        # One reply can list several requested fields: "병원, 20분뒤 출발, 20분".
+        for clause in re.split(r"[,，\n]", message):
+            bare = _BARE_DURATION.fullmatch(clause)
+            if bare:
+                return _duration_minutes(bare)
     return None
 
 
@@ -214,7 +296,13 @@ def _bare_place(message: str) -> str | None:
     """
 
     text = message.strip(" ,.!?\"'“”")
-    if not text or len(text) > 30 or _NOT_A_PLACE.search(text):
+    if (
+        not text
+        or len(text) > 30
+        or _NOT_A_PLACE.search(text)
+        or requests_origin_reset(text)
+        or _ends_like_a_request(text)
+    ):
         return None
     return text
 
@@ -344,6 +432,10 @@ def extract_explicit_fields(
     origin = _origin_query(message)
     if origin is None and not prior.get("origin_query"):
         origin = _bare_place(message)
+        if origin is None and "origin" in (awaiting or ()) and re.fullmatch(
+            r"(?:[\w·.-]+\s+)*[\w·.-]+(?:로|길|동|리)\s+\d+(?:-\d+)?(?:번지)?", message.strip()
+        ):
+            origin = message.strip()
     if origin and "같은 곳" not in origin:
         fields["origin_query"] = origin
 
@@ -484,18 +576,23 @@ _CLOCK_EVIDENCE = re.compile(
     r"(?:\d{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|열한|열두)\s*시(?!간)|자정|정오|\d{1,2}:\d{2}"
 )
 _AM_PM_EVIDENCE = re.compile(r"오전|오후|아침|저녁|밤|새벽|낮|자정|정오|(?<!\d)(?:1[3-9]|2[0-4])\s*시|(?:1[3-9]|2[0-3]):\d{2}")
-_OFFSET_AFTER = re.compile(r"\s*(?:뒤|후|있다가|지나서)")
 
 
 def sanitize_llm_analysis(
     raw: Mapping[str, Any],
     message: str,
+    pending_minutes: Sequence[int] = (),
 ) -> tuple[dict[str, Any], list[str]]:
     """Drop or correct LLM fields the message gives no evidence for.
+
+    ``pending_minutes`` are the durations the previous turn asked about, so an
+    answer such as ``둘 다`` may use them without repeating the numbers.
 
     Returns the corrected raw output and the planner field names that were
     dropped.
     """
+
+    pending = {min(int(value), MAX_TRAVEL_MINUTES) for value in pending_minutes}
 
     cleaned = dict(raw)
     rejected: list[str] = []
@@ -503,11 +600,13 @@ def sanitize_llm_analysis(
     departure = cleaned.get("departure")
     if isinstance(departure, Mapping) and departure.get("kind") == "relative":
         offset = departure.get("offset_minutes")
-        backed = any(
-            isinstance(offset, int)
-            and _duration_minutes(match) == min(offset, MAX_TRAVEL_MINUTES)
-            and _OFFSET_AFTER.match(message[match.end() :])
-            for match in _DURATION_PATTERN.finditer(message)
+        backed = isinstance(offset, int) and (
+            min(offset, MAX_TRAVEL_MINUTES) in pending
+            or any(
+                _duration_minutes(match) == min(offset, MAX_TRAVEL_MINUTES)
+                and _OFFSET_AFTER.match(message[match.end() :])
+                for match in _DURATION_PATTERN.finditer(message)
+            )
         )
         if not backed:
             # ``한 시간 안에`` read as "leave in one hour".
@@ -547,11 +646,13 @@ def sanitize_llm_analysis(
     limit = cleaned.get("travel_limit")
     if isinstance(limit, Mapping) and limit.get("kind") == "minutes":
         minutes = limit.get("minutes")
-        backed = any(
-            isinstance(minutes, int)
-            and _duration_minutes(match) == min(minutes, MAX_TRAVEL_MINUTES)
-            and not _OFFSET_AFTER.match(message[match.end() :])
-            for match in _DURATION_PATTERN.finditer(message)
+        backed = isinstance(minutes, int) and (
+            min(minutes, MAX_TRAVEL_MINUTES) in pending
+            or any(
+                _duration_minutes(match) == min(minutes, MAX_TRAVEL_MINUTES)
+                and not _OFFSET_AFTER.match(message[match.end() :])
+                for match in _DURATION_PATTERN.finditer(message)
+            )
         )
         if not backed:
             # ``30분 뒤에 출발`` is a departure offset, not a travel limit.
@@ -566,13 +667,14 @@ def interpret_llm_output(
     *,
     previous: Mapping[str, Any],
     now: datetime,
+    pending_minutes: Sequence[int] = (),
 ) -> tuple[dict[str, Any], list[str]]:
     """Sanitize, normalize and verify one LLM analysis.
 
     Returns planner fields and the names of fields that were dropped.
     """
 
-    sanitized, rejected = sanitize_llm_analysis(raw, message)
+    sanitized, rejected = sanitize_llm_analysis(raw, message, pending_minutes)
     fields = normalize_llm_fields(sanitized, previous=previous, now=now)
     fields, origin_rejected = verify_llm_fields(fields, message, previous)
     return fields, rejected + origin_rejected
@@ -601,6 +703,8 @@ def verify_llm_origin(
         return None
     if value == previous.get("origin_query"):
         return value
+    if _RELATIVE_TIME.search(value):
+        return None
     # ``집에서 가까운`` → judge the part before 에서.
     if "에서" in value:
         value = value.split("에서", 1)[0]
@@ -640,3 +744,89 @@ def verify_llm_fields(
             verified["origin_query"] = origin
     return verified, rejected
 
+
+
+TURN_ROLES = {"conditions", "select_origin", "reset_origin", "unclear_time", "help", "other"}
+
+
+def _unclear_durations(values: Any, message: str) -> list[int]:
+    """Keep the durations the model called unclear only when the message states them."""
+
+    if not isinstance(values, Sequence) or isinstance(values, str):
+        return []
+    stated = [_duration_minutes(match, capped=False) for match in _DURATION_PATTERN.finditer(message)]
+    kept: list[int] = []
+    for value in values:
+        if isinstance(value, int) and value in stated:
+            stated.remove(value)
+            kept.append(value)
+    return kept if 1 <= len(kept) <= 2 else []
+
+
+def interpret_llm_turn(
+    raw: Mapping[str, Any],
+    message: str,
+    *,
+    previous: Mapping[str, Any],
+    now: datetime,
+    choice_count: int = 0,
+    pending_minutes: Sequence[int] = (),
+    has_origin: bool = False,
+) -> dict[str, Any]:
+    """Validate the model's judgment of this turn and return planner-ready values.
+
+    The model decides what the message means; this function only checks that
+    the decision fits what the service actually showed and that each value is
+    backed by the message (or by the question being answered).
+    """
+
+    role = raw.get("turn_role")
+    role = role if role in TURN_ROLES else "conditions"
+    fields, rejected = interpret_llm_output(
+        raw, message, previous=previous, now=now, pending_minutes=pending_minutes
+    )
+    turn: dict[str, Any] = {
+        "role": role,
+        "fields": fields,
+        "choices": [],
+        "unclear_durations": [],
+        "rejected": rejected,
+    }
+    if role == "select_origin":
+        numbers = [
+            value for value in dict.fromkeys(raw.get("selected_choices") or [])
+            if isinstance(value, int) and 1 <= value <= choice_count
+        ]
+        if numbers:
+            turn["choices"] = numbers
+            # A displayed candidate is chosen; a free-text origin would start a new search.
+            fields.pop("origin_query", None)
+        elif "origin_query" not in fields:
+            # Nothing valid was selected: ask the same candidates again.
+            if choice_count:
+                turn["choices"] = []
+            else:
+                turn["role"] = "conditions"
+        else:
+            turn["role"] = "conditions"
+        if raw.get("selected_choices") and not numbers:
+            rejected.append("selected_choices")
+    elif role == "reset_origin":
+        if not (has_origin or choice_count):
+            # There is nothing to reset; keep whatever conditions came with it.
+            turn["role"] = "conditions"
+    elif role == "unclear_time":
+        durations = _unclear_durations(raw.get("unclear_durations"), message)
+        if durations:
+            turn["unclear_durations"] = durations
+            # The roles of these values are what is being asked; do not apply them.
+            fields.pop("max_travel_seconds", None)
+            if (fields.get("departure_at") is not None and isinstance(raw.get("departure"), Mapping)
+                    and raw["departure"].get("kind") == "relative"):
+                fields.pop("departure_at", None)
+                fields.pop("departure_rolled_over", None)
+        else:
+            turn["role"] = "conditions"
+            if raw.get("unclear_durations"):
+                rejected.append("unclear_durations")
+    return turn

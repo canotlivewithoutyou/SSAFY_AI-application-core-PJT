@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from time import perf_counter
@@ -17,7 +18,15 @@ from ..events import EventBus, EventPublisher, EventType, ExecutionEvent
 from ..services.availability import OpeningInterval, evaluate_visit
 from ..tools import ToolRegistry, ToolResult, build_registry
 from .llm import Analyzer, OpenAIAnalyzer
-from .parsing import SEOUL, extract_explicit_fields, interpret_llm_output
+from .parsing import (
+    MAX_TRAVEL_MINUTES,
+    SEOUL,
+    ambiguous_time_pair,
+    extract_explicit_fields,
+    interpret_llm_turn,
+    requests_origin_reset,
+    time_choice_fields,
+)
 from .state import PlannerState
 
 
@@ -33,6 +42,7 @@ MISSING_LABELS = {
     "departure_at": "출발 날짜와 시각(생략하면 지금 출발)",
     "max_travel_seconds": "최대 이동시간",
 }
+ORIGIN_DETAILS = ("origin_longitude", "origin_latitude", "origin_name", "origin_address", "origin_place_id")
 
 
 def _datetime(value: Any) -> datetime | None:
@@ -99,6 +109,92 @@ def _format_seconds(seconds: int | None) -> str:
 def _format_datetime(value: Any) -> str:
     parsed = _datetime(value)
     return parsed.strftime("%Y-%m-%d %H:%M:%S") if parsed else "확인 불가"
+
+
+def _origin_choice(reply: str, choices: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Return the matching displayed choices, or None for a new search."""
+    label = re.sub(r"(?:이에요|예요|이요|요)?[.!]?$", "", reply.strip()).strip()
+    number = re.fullmatch(r"([0-9]+)\s*번?", label)
+    if number:
+        for index, place in enumerate(choices, 1):
+            if number[1].lstrip("0") == str(index):
+                return [place]
+        return choices
+    if label in {"네", "예", "응", "아니", "아니오", "아무거나", "모르겠어", "잘 모르겠어"}:
+        return choices
+    compact = "".join(label.split())
+    matches = [
+        item for item in choices
+        if compact and compact in ("".join(item[key].split()) for key in ("name", "address"))
+    ]
+    if matches:
+        return matches
+    if len(compact) >= 2:
+        matches = [
+            item for item in choices
+            if compact in "".join(item["name"].split()) or _matches_region(label, item["address"])
+        ]
+    return matches or None
+
+
+def _numbered_choice(reply: str, choices: list[dict[str, Any]]) -> list[int] | None:
+    """Return the displayed number in a reply such as ``2번이요``; None otherwise."""
+    if not choices:
+        return None
+    match = re.fullmatch(r"\s*([0-9]{1,2})\s*번?\s*(?:이에요|이요|요|으로|으로요|할게요?)?[.!]?\s*", reply)
+    if not match:
+        return None
+    index = int(match[1])
+    # An out-of-range number re-asks the same candidates.
+    return [index] if 1 <= index <= len(choices) else []
+
+
+def _time_question(minutes: list[int]) -> str:
+    if len(minutes) == 1:
+        value = min(minutes[0], MAX_TRAVEL_MINUTES)
+        return f"차로 최대 {value}분이라는 뜻인가요, {minutes[0]}분 뒤 출발한다는 뜻인가요?"
+    limit, delay = min(minutes[0], MAX_TRAVEL_MINUTES), minutes[1]
+    both = "둘 다" if limit == delay else f"둘 다({delay}분 뒤 출발해서 차로 최대 {limit}분)"
+    return (
+        f"차로 최대 {limit}분이라는 뜻인가요, {delay}분 뒤 출발한다는 뜻인가요, "
+        f"아니면 {both}인가요?"
+    )
+
+
+def _matches_region(label: str, address: str) -> bool:
+    # Match administrative components, so e.g. 창원시 matches 창원 but 창원로 does not.
+    regions = set()
+    for word in address.split():
+        if word.endswith(("로", "길")) or word[0].isdigit():
+            break
+        regions.add(word)
+        regions.add(re.sub(r"(?:특별자치도|특별자치시|광역시|특별시|[시군구읍면동리도])$", "", word))
+    return all(token in regions for token in label.split())
+
+
+def _ask_origin(query: str, choices: list[dict[str, Any]], request: Mapping[str, Any]) -> dict[str, Any]:
+    options = "\n".join(
+        f"{index}번. {item['name']} ({item['address']})"
+        for index, item in enumerate(choices, 1)
+    )
+    return {
+        "origin_choices": choices,
+        "missing_fields": ["origin", *[f for f in _missing_fields(request) if f != "origin"]],
+        "clarification": (
+            f"‘{query}’ 검색 결과 중 어디에서 출발하시나요?\n"
+            f"{options}\n번호, 장소명 또는 지역명으로 답해 주세요. 다른 곳이면 정확한 출발지를 알려 주세요."
+        ),
+    }
+
+
+def _set_origin(request: dict[str, Any], place: Mapping[str, Any]) -> None:
+    request.update(
+        origin_name=place.get("name") or request.get("origin_query"),
+        origin_place_id=place.get("place_id"),
+        origin_address=place.get("address"),
+        origin_longitude=place["longitude"],
+        origin_latitude=place["latitude"],
+    )
 
 
 class PlannerAgent:
@@ -211,6 +307,58 @@ class PlannerAgent:
 
         return wrapped
 
+    def _rule_turn(
+        self,
+        message: str,
+        *,
+        state: PlannerState,
+        previous: Mapping[str, Any],
+        current: datetime,
+    ) -> dict[str, Any]:
+        """Emergency path used only when the LLM is absent or fails.
+
+        It extracts explicit values and asks instead of guessing, so a slow or
+        failing model never fills an uncertain value.
+        """
+
+        choices = state.get("origin_choices") or []
+        pending = list(state.get("pending_time_pair") or [])
+        awaiting = list(state.get("missing_fields") or [])
+        turn: dict[str, Any] = {"role": "conditions", "fields": {}, "choices": [], "unclear_durations": [], "rejected": []}
+        if requests_origin_reset(message):
+            turn["role"] = "reset_origin"
+            return turn
+        new_pair = ambiguous_time_pair(message)
+        if pending and not new_pair:
+            fields = extract_explicit_fields(message, previous=previous, now=current, awaiting=[])
+            confirmed = time_choice_fields(message, pending, current)
+            if confirmed:
+                fields.pop("origin_query", None)
+                fields.update(confirmed)
+            if "max_travel_seconds" in fields or "departure_at" in fields:
+                turn["fields"] = fields
+            else:
+                turn.update(role="unclear_time", unclear_durations=pending, fields=fields)
+            return turn
+        if choices and not new_pair:
+            matches = _origin_choice(message, choices)
+            if matches is not None:
+                turn["role"] = "select_origin"
+                turn["choices"] = [choices.index(item) + 1 for item in matches]
+                return turn
+            # Accept a newly specified place name even without "에서".
+            previous = {k: v for k, v in previous.items() if k != "origin_query"}
+        fields = extract_explicit_fields(
+            message, previous=previous, now=current, awaiting=[] if new_pair else awaiting
+        )
+        if new_pair:
+            fields.pop("max_travel_seconds", None)
+            fields.pop("departure_at", None)
+            fields.pop("departure_rolled_over", None)
+            turn.update(role="unclear_time", unclear_durations=new_pair)
+        turn["fields"] = fields
+        return turn
+
     def _analyze_request(self, state: PlannerState) -> dict[str, Any]:
         message = str(state.get("user_message") or "").strip()
         previous = dict(state.get("parsed_request") or {})
@@ -218,73 +366,109 @@ class PlannerAgent:
         merged = dict(previous)
         # The tomorrow-assumption notice belongs to the turn that made it.
         merged.pop("departure_rolled_over", None)
-        analysis_source = "rules"
-        analysis_reason = "명시된 장소·기관·시간·이동 상한을 규칙으로 추출했습니다."
+        choices = list(state.get("origin_choices") or [])
+        pending = list(state.get("pending_time_pair") or [])
+        has_origin = "origin" not in _missing_fields(previous)
         analysis_error: str | None = None
-        llm_rejected: list[str] = []
+        raw_reason = ""
 
-        if self.analyzer is not None:
+        turn: dict[str, Any] | None = None
+        number = _numbered_choice(message, choices)
+        if number is not None:
+            # "2번" needs no model call: the number names a displayed candidate.
+            analysis_source = "choice_number"
+            turn = {"role": "select_origin", "fields": {}, "choices": number, "unclear_durations": [], "rejected": []}
+        elif self.analyzer is not None:
             try:
-                awaiting = list(state.get("missing_fields") or [])
                 raw_analysis = self.analyzer.analyze(
                     message,
                     previous=previous,
                     now=current,
-                    awaiting=awaiting,
+                    awaiting=list(state.get("missing_fields") or []),
+                    dialogue={
+                        "last_question": state.get("clarification") or "",
+                        "origin_choices": choices,
+                        "pending_durations": pending,
+                    },
                 )
-                llm_fields, llm_rejected = interpret_llm_output(
+                turn = interpret_llm_turn(
                     raw_analysis,
                     message,
                     previous=previous,
                     now=current,
+                    choice_count=len(choices),
+                    pending_minutes=pending,
+                    has_origin=has_origin,
                 )
-                merged.update(llm_fields)
-                analysis_source = "llm+rules"
-                analysis_reason = str(raw_analysis.get("reason") or analysis_reason)
+                analysis_source = "llm"
+                raw_reason = str(raw_analysis.get("reason") or "")
             except Exception as error:
                 analysis_source = "rules_fallback"
                 # Exception type only (e.g. AuthenticationError); never the message,
                 # which may echo request details.
                 analysis_error = type(error).__name__
-                analysis_reason = "LLM 분석 실패 후 명시값 규칙으로 안전하게 분석했습니다."
+        else:
+            analysis_source = "rules"
+        if turn is None:
+            turn = self._rule_turn(message, state=state, previous=previous, current=current)
 
-        explicit = extract_explicit_fields(
-            message,
-            previous=previous,
-            now=current,
-            # missing_fields still holds what the previous turn asked for.
-            awaiting=list(state.get("missing_fields") or []),
-        )
-        merged.update(explicit)
+        role = turn["role"]
+        fields = dict(turn["fields"])
+        clarification = ""
+        reason = raw_reason or "명시된 장소·기관·시간·이동 상한을 추출했습니다."
+        if analysis_source == "rules_fallback":
+            reason = "LLM 분석 실패 후 명시값 규칙으로 안전하게 분석했습니다."
+        next_choices: list[dict[str, Any]] = []
+        next_pending: list[int] = []
+        selected: dict[str, Any] | None = None
+
+        if role == "reset_origin" and not fields.get("origin_query"):
+            for key in ("origin_query", *ORIGIN_DETAILS):
+                merged.pop(key, None)
+            fields.pop("origin_query", None)
+            clarification = "새로 어디에서 출발할까요? 역 이름이나 주소를 알려 주세요."
+            reason = "출발지만 다시 정하려는 요청이어서 새 출발지를 묻습니다."
+        elif role == "select_origin" and choices:
+            picked = [choices[index - 1] for index in turn["choices"] if 1 <= index <= len(choices)]
+            if len(picked) == 1:
+                selected = picked[0]
+                reason = "앞서 안내한 후보 중 사용자가 가리킨 출발지를 선택했습니다."
+            else:
+                # Several (or none) still match: ask again among those only.
+                next_choices = picked or choices
+                reason = "가리킨 출발지 후보가 하나로 좁혀지지 않아 다시 확인합니다."
+        elif choices and not fields.get("origin_query") and role != "reset_origin":
+            # The origin question is still open; keep the candidates for the next reply.
+            next_choices = choices
+
+        if role == "unclear_time":
+            next_pending = list(turn["unclear_durations"])
+            clarification = _time_question(next_pending)
+            reason = "시간 표현이 이동시간인지 출발 시각인지 불분명해 확인합니다."
+
+        if fields.get("origin_query") and fields["origin_query"] != previous.get("origin_query"):
+            for key in ORIGIN_DETAILS:
+                merged.pop(key, None)
+        merged.update(fields)
+        if selected:
+            merged["origin_query"] = selected["name"]
+            _set_origin(merged, selected)
 
         # The representative browser flow intentionally omits a departure time.
         # When all other visit constraints are explicit, "갈 곳 찾아줘" means a
         # current-departure search; keep the choice deterministic and observable.
         if (
-            merged.get("departure_at") is None
-            and merged.get("origin_query")
+            not next_pending
+            and merged.get("departure_at") is None
+            and "origin" not in _missing_fields(merged)
             and merged.get("institution_type")
             and merged.get("max_travel_seconds") is not None
         ):
             merged["departure_at"] = current.replace(microsecond=0)
             merged["departure_was_defaulted"] = True
-            analysis_reason = (
-                f"{analysis_reason} 출발 시각이 없어 현재 시각을 기본값으로 적용했습니다."
-            )
-        elif "departure_at" in explicit:
+            reason = f"{reason} 출발 시각이 없어 현재 시각을 기본값으로 적용했습니다."
+        elif "departure_at" in fields:
             merged["departure_was_defaulted"] = False
-
-        previous_origin = previous.get("origin_query")
-        next_origin = merged.get("origin_query")
-        if next_origin and previous_origin and next_origin != previous_origin:
-            for key in (
-                "origin_longitude",
-                "origin_latitude",
-                "origin_name",
-                "origin_address",
-                "origin_place_id",
-            ):
-                merged.pop(key, None)
 
         next_basis = _candidate_basis(merged)
         keep_candidates = bool(state.get("candidates")) and next_basis == state.get(
@@ -293,9 +477,11 @@ class PlannerAgent:
         update = {
             "parsed_request": merged,
             "analysis_source": analysis_source,
-            "analysis_reason": analysis_reason,
+            "analysis_reason": reason,
             "plan": [],
-            "missing_fields": [],
+            "missing_fields": ["origin"] if clarification and role == "reset_origin" else [],
+            "origin_choices": next_choices,
+            "pending_time_pair": next_pending,
             "candidates": list(state.get("candidates") or []) if keep_candidates else [],
             "candidate_basis": next_basis if keep_candidates else "",
             "candidate_index": 0,
@@ -309,7 +495,7 @@ class PlannerAgent:
             "selected_candidate": {},
             "tool_cache": dict(state.get("tool_cache") or {}),
             "tool_calls": [],
-            "clarification": "",
+            "clarification": clarification,
             "stop_reason": "",
             "final_answer": "",
             "error": "",
@@ -318,18 +504,21 @@ class PlannerAgent:
             state,
             event_type=(
                 EventType.LLM_DECISION
-                if analysis_source.startswith("llm")
+                if analysis_source == "llm"
                 else EventType.ANALYSIS_COMPLETED
             ),
             stage="analyze_request",
             payload={
-                "decision_maker": "llm" if analysis_source.startswith("llm") else "rules",
+                "decision_maker": "llm" if analysis_source == "llm" else "rules",
                 "source": analysis_source,
-                "reason": analysis_reason,
+                "turn_role": role,
+                "reason": reason,
                 "extracted_fields": sorted(merged),
+                "changed_fields": sorted(fields),
+                "selected_origin": selected.get("name") if selected else None,
                 "llm_error_type": analysis_error,
                 # Field names only; the rejected values may echo user text.
-                "llm_rejected_fields": llm_rejected,
+                "llm_rejected_fields": turn["rejected"],
             },
         )
         return update
@@ -353,6 +542,10 @@ class PlannerAgent:
             # Resolve an explicitly supplied place before asking only for the
             # remaining conditions. This is also the required Tool-selection path.
             plan = list(dict.fromkeys(plan))
+        if state.get("clarification") or state.get("origin_choices"):
+            plan = []
+            if state.get("missing_fields"):
+                missing = state["missing_fields"]
         self._log(
             state,
             event_type=EventType.PLAN_CREATED,
@@ -417,7 +610,11 @@ class PlannerAgent:
         return result
 
     def _execute_tools(self, state: PlannerState) -> dict[str, Any]:
+        if state.get("clarification"):
+            return {}
         request = dict(state.get("parsed_request") or {})
+        if state.get("origin_choices"):
+            return _ask_origin(request["origin_query"], state["origin_choices"], request)
         cache = dict(state.get("tool_cache") or {})
         calls = list(state.get("tool_calls") or [])
         update: dict[str, Any] = {
@@ -457,14 +654,7 @@ class PlannerAgent:
                 # A wrongly extracted or misspelled origin should not end the
                 # conversation. Drop it so the next short reply can become the
                 # origin, and keep every other condition the user already gave.
-                for key in (
-                    "origin_query",
-                    "origin_longitude",
-                    "origin_latitude",
-                    "origin_name",
-                    "origin_address",
-                    "origin_place_id",
-                ):
+                for key in ("origin_query", *ORIGIN_DETAILS):
                     request.pop(key, None)
                 missing = _missing_fields(request)
                 others = [MISSING_LABELS[field] for field in missing if field != "origin"]
@@ -489,33 +679,24 @@ class PlannerAgent:
             place_data = place_result.data or {}
             places = list(place_data.get("candidates") or [])
             if place_data.get("ambiguous"):
-                choices = ", ".join(
-                    f"{item.get('name')} ({item.get('address')})" for item in places[:3]
-                )
-                update["clarification"] = (
-                    "동명 장소가 있어 출발지를 확인해야 합니다. "
-                    f"어느 곳인가요? {choices}"
-                )
+                update.update(_ask_origin(origin_query, places[:3], request))
                 return update
-            selected_place = places[0]
-            request.update(
-                {
-                    "origin_name": selected_place.get("name") or origin_query,
-                    "origin_address": selected_place.get("address"),
-                    "origin_place_id": selected_place.get("place_id"),
-                    "origin_longitude": selected_place.get("longitude"),
-                    "origin_latitude": selected_place.get("latitude"),
-                }
-            )
+            _set_origin(request, places[0])
             update["parsed_request"] = request
 
         missing = _missing_fields(request)
         if missing:
-            labels = ", ".join(MISSING_LABELS[field] for field in missing)
+            labels = ", ".join(MISSING_LABELS[field] for field in missing if field != "departure_at")
+            question = f"{labels} 정보가 필요해요."
+            origin = request.get("origin_query") or request.get("origin_name")
+            if origin:
+                question = f"입력하신 출발지({origin})를 기준으로 찾을게요. {question}"
+            if "departure_at" in missing:
+                question += " 출발 시각을 생략하면 지금 출발로 계산해요."
             update.update(
                 {
                     "missing_fields": missing,
-                    "clarification": f"계산하려면 {labels}을(를) 더 알려 주세요.",
+                    "clarification": question,
                     "tool_cache": cache,
                     "tool_calls": calls,
                 }

@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import Mock
 
 from backend.app.agents.logging_agent import subscribe_logging_agent
 from backend.app.agents.planner import PlannerAgent
@@ -20,20 +21,27 @@ from backend.app.tools.contracts import failure, success
 SEOUL = timezone(timedelta(hours=9), name="Asia/Seoul")
 
 
-class RuleAnalyzer:
-    def analyze(self, message, *, previous, now, awaiting=()):
-        return {"reason": "테스트 분석", "intent": "visit_plan"}
+class ScriptedAnalyzer:
+    """Returns one prepared model judgment per turn and records what it was shown."""
+
+    def __init__(self, *turns):
+        self.turns = list(turns)
+        self.calls = []
+
+    def analyze(self, message, *, previous, now, awaiting=(), dialogue=None):
+        self.calls.append({"message": message, "previous": dict(previous), "dialogue": dict(dialogue or {})})
+        return {"reason": "테스트 판단", **self.turns.pop(0)}
 
 
 class EchoAnalyzer:
     """Mimics the model echoing the whole request as the origin."""
 
-    def analyze(self, message, *, previous, now, awaiting=()):
-        return {"reason": "echo", "intent": "visit_plan", "origin_place": message}
+    def analyze(self, message, *, previous, now, awaiting=(), dialogue=None):
+        return {"reason": "echo", "origin_place": message}
 
 
 class FailingAnalyzer:
-    def analyze(self, message, *, previous, now, awaiting=()):
+    def analyze(self, message, *, previous, now, awaiting=(), dialogue=None):
         raise PermissionError("simulated LLM rejection")
 
 
@@ -144,7 +152,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
             publisher=bus,
         )
@@ -178,7 +186,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         result = agent.run(
@@ -195,7 +203,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         first = agent.run(
@@ -234,7 +242,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         result = agent.run(
@@ -250,22 +258,86 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         result = agent.run(
             session_id="ambiguous-session",
             message="판교역에서 출발할래",
         )
-        self.assertIn("동명 장소", result["clarification"])
+        self.assertIn("2번. 판교역 (충남 서천군 판교면)", result["clarification"])
         self.assertEqual(registry.calls["search_place"], 1)
         self.assertEqual(registry.calls["search_nearby_institutions"], 0)
+
+    def test_ambiguous_origin_resumes_only_after_a_valid_selection(self) -> None:
+        for reply in ("2번이요", "판교역"):
+            with self.subTest(reply=reply):
+                registry = FakeRegistry(ambiguous=True)
+                agent = PlannerAgent(self.settings, registry=registry, analyzer=None, now=lambda: self.now)
+                first = agent.run(session_id="choose", message="판교역에서 오늘 21시에 약국 20분 이내")
+                retry = agent.run(session_id="choose", message="9번")
+                self.assertEqual(retry["clarification"], first["clarification"])
+                self.assertEqual(retry["replan_count"], 0)
+                self.assertEqual(registry.calls["search_nearby_institutions"], 0)
+                result = agent.run(session_id="choose", message=reply)
+                request = result["parsed_request"]
+                self.assertEqual(request["origin_place_id"], "P2")
+                self.assertEqual(request["origin_longitude"], 126.68)
+                self.assertEqual(request["institution_type"], "pharmacy")
+                self.assertEqual(request["max_travel_seconds"], 1200)
+                self.assertEqual(request["departure_at"].hour, 21)
+                self.assertTrue(result["selected_candidate"])
+                self.assertEqual(registry.calls["search_place"], 1)
+                self.assertEqual(result["origin_choices"], [])
+
+    def test_short_place_name_selects_or_narrows_displayed_candidates(self) -> None:
+        for last_name in ("마금산원탕보양온천", "로봇랜드 주차장"):
+            with self.subTest(last_name=last_name):
+                places = [
+                    {"place_id": str(i), "name": name, "address": "경남 창원시",
+                     "longitude": 128.5 + i / 100, "latitude": 35.2}
+                    for i, name in enumerate(("주남저수지", "마산로봇랜드", last_name))
+                ]
+                registry = Mock()
+                registry.invoke.return_value = success({"ambiguous": True, "candidates": places})
+                agent = PlannerAgent(self.settings, registry=registry, analyzer=None, now=lambda: self.now)
+                agent.run(session_id="changwon", message="창원")
+                result = agent.run(session_id="changwon", message="로봇랜드")
+                if last_name == "로봇랜드 주차장":
+                    self.assertEqual(result["origin_choices"], places[1:])
+                    self.assertNotIn("주남저수지", result["clarification"])
+                    self.assertNotIn("origin_place_id", result["parsed_request"])
+                    result = agent.run(session_id="changwon", message="1번")
+                self.assertEqual(result["parsed_request"]["origin_name"], "마산로봇랜드")
+                self.assertEqual(result["parsed_request"]["origin_longitude"], places[1]["longitude"])
+                self.assertNotIn("origin", result["missing_fields"])
+                registry.invoke.assert_called_once_with("search_place", {"query": "창원", "region_hint": None})
+
+    def test_rule_path_reset_keeps_constraints(self) -> None:
+        registry = FakeRegistry()
+        agent = PlannerAgent(self.settings, registry=registry, analyzer=None, now=lambda: self.now)
+        before = agent.run(session_id="reset", message="판교역에서 오늘 21시에 약국 20분 이내")
+        reset = agent.run(session_id="reset", message="음 거기말고 출발지 재설정할래")
+        self.assertEqual(reset["missing_fields"], ["origin"])
+        self.assertNotIn("origin_query", reset["parsed_request"])
+        after = agent.run(session_id="reset", message="판교역")
+        for key in ("institution_type", "departure_at", "max_travel_seconds"):
+            self.assertEqual(after["parsed_request"][key], before["parsed_request"][key])
+        self.assertTrue(after["selected_candidate"])
+
+    def test_explicit_replacement_is_searched_in_same_turn(self) -> None:
+        registry = FakeRegistry()
+        agent = PlannerAgent(self.settings, registry=registry, analyzer=None, now=lambda: self.now)
+        agent.run(session_id="replace", message="마산로봇랜드")
+        result = agent.run(session_id="replace", message="출발지를 창원중앙역으로 재설정할래")
+        self.assertEqual(result["parsed_request"]["origin_query"], "창원중앙역")
+        self.assertEqual(registry.calls["search_place"], 2)
 
     def test_graph_contains_required_execution_nodes(self) -> None:
         agent = PlannerAgent(
             self.settings,
             registry=FakeRegistry(),
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         mermaid = agent.graph_mermaid()
@@ -285,7 +357,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         result = agent.run(session_id="bare-place-session", message="창원 중앙역")
@@ -305,7 +377,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         agent.run(session_id="bare-place-follow-up", message="창원 중앙역")
@@ -323,7 +395,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         result = agent.run(session_id="no-place-session", message="약국 찾아줘")
@@ -332,6 +404,31 @@ class PlannerGraphTests(unittest.TestCase):
         self.assertIn("출발지", result["clarification"])
         self.assertIn("최대 이동시간", result["clarification"])
         self.assertNotIn("institution_type", result["missing_fields"])
+
+    def test_explicit_travel_limit_survives_analyzer_timeout(self) -> None:
+        cases = (
+            ("병원으로, 최대 20분, 20분뒤 출발", 20),
+            ("병원으로 최대 35분 20분 뒤 출발", 35),
+            ("20분 뒤 출발, 병원으로, 이동시간은 15분", 15),
+        )
+        for reply, minutes in cases:
+            with self.subTest(reply=reply):
+                analyzer = Mock()
+                analyzer.analyze.side_effect = TimeoutError()
+                registry = FakeRegistry()
+                agent = PlannerAgent(
+                    self.settings, registry=registry, analyzer=analyzer, now=lambda: self.now
+                )
+                agent.run(session_id="timeout", message="창원중앙역")
+                result = agent.run(session_id="timeout", message=reply)
+                request = result["parsed_request"]
+                self.assertEqual(request["origin_query"], "창원중앙역")
+                self.assertEqual(request["institution_type"], "hospital")
+                self.assertEqual(request["departure_at"], self.now + timedelta(minutes=20))
+                self.assertEqual(request["max_travel_seconds"], minutes * 60)
+                self.assertEqual(result["missing_fields"], [])
+                self.assertEqual(registry.calls["search_place"], 1)
+                self.assertTrue(result["selected_candidate"])
 
     def test_llm_failure_records_exception_type_only(self) -> None:
         bus = EventBus()
@@ -359,7 +456,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         agent.run(session_id="scope-session", message="창원중앙역")
@@ -383,7 +480,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         first = agent.run(
@@ -409,7 +506,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=FakeRegistry(),
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         first = agent.run(
@@ -425,12 +522,50 @@ class PlannerGraphTests(unittest.TestCase):
         self.assertNotIn("이미 지나서", second["final_answer"])
 
 
+    def test_unlabelled_times_require_confirmation_before_search(self) -> None:
+        for choice, delay, travel in (("1번", 0, 20), ("출발만", 20, None), ("둘 다요", 20, 20)):
+            with self.subTest(choice=choice):
+                registry = FakeRegistry()
+                agent = PlannerAgent(self.settings, registry=registry, analyzer=None, now=lambda: self.now)
+                agent.run(session_id="times", message="창원중앙역")
+                for message in ("20분 20분", "병원 20분"):
+                    result = agent.run(session_id="times", message=message)
+                    self.assertIn("아니면 둘 다인가요?", result["final_answer"])
+                    self.assertEqual(result["tool_calls"], [])
+                    self.assertNotIn("departure_at", result["parsed_request"])
+                    self.assertNotIn("max_travel_seconds", result["parsed_request"])
+                self.assertEqual(registry.calls["search_nearby_institutions"], 0)
+                result = agent.run(session_id="times", message=choice)
+                request = result["parsed_request"]
+                self.assertEqual(request["origin_query"], "창원중앙역")
+                self.assertEqual(request["institution_type"], "hospital")
+                self.assertEqual(request["departure_at"], self.now + timedelta(minutes=delay))
+                self.assertEqual(result["pending_time_pair"], [])
+                if travel is None:
+                    self.assertEqual(result["missing_fields"], ["max_travel_seconds"])
+                    self.assertNotIn("max_travel_seconds", request)
+                    self.assertEqual(registry.calls["search_nearby_institutions"], 0)
+                else:
+                    self.assertEqual(request["max_travel_seconds"], travel * 60)
+                    self.assertTrue(result["selected_candidate"])
+
+    def test_explained_times_replace_pending_pair(self) -> None:
+        agent = PlannerAgent(self.settings, registry=FakeRegistry(), analyzer=None, now=lambda: self.now)
+        result = agent.run(session_id="correct", message="창원중앙역에서 병원 15분, 30분")
+        self.assertIn("30분 뒤 출발해서 차로 최대 15분", result["clarification"])
+        self.assertEqual(result["tool_calls"], [])
+        result = agent.run(session_id="correct", message="15분 뒤 출발, 최대 30분")
+        self.assertEqual(result["pending_time_pair"], [])
+        self.assertEqual(result["parsed_request"]["max_travel_seconds"], 30 * 60)
+        self.assertEqual(result["parsed_request"]["departure_at"], self.now + timedelta(minutes=15))
+        self.assertTrue(result["selected_candidate"])
+
     def test_bare_minutes_answer_fills_the_asked_travel_limit(self) -> None:
         registry = FakeRegistry()
         agent = PlannerAgent(
             self.settings,
             registry=registry,
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         first = agent.run(session_id="answer-minutes-session", message="판교역에서 오늘 21시에 약국")
@@ -445,7 +580,7 @@ class PlannerGraphTests(unittest.TestCase):
         agent = PlannerAgent(
             self.settings,
             registry=FakeRegistry(),
-            analyzer=RuleAnalyzer(),
+            analyzer=None,
             now=lambda: self.now,
         )
         agent.run(
@@ -476,6 +611,270 @@ class PlannerGraphTests(unittest.TestCase):
         events = list_events(self.settings.database_path, session_id="echo-session")
         analysis = next(event for event in events if event["event_type"] == "llm.decision")
         self.assertEqual(analysis["payload"]["llm_rejected_fields"], ["origin_query"])
+
+
+ROBOT_LAND = [
+    {"place_id": "R1", "name": "마산로봇랜드", "address": "경남 창원시 마산합포구 구산면 로봇랜드로 250",
+     "longitude": 128.57, "latitude": 35.10},
+    {"place_id": "R2", "name": "로봇랜드 본사", "address": "인천 서구 로봇랜드로 155-11",
+     "longitude": 126.63, "latitude": 37.53},
+    {"place_id": "R3", "name": "로봇체험관", "address": "인천 서구 청라대로 10",
+     "longitude": 126.64, "latitude": 37.54},
+]
+CHANGWON = [
+    {"place_id": "W1", "name": "주남저수지", "address": "경남 창원시 의창구 동읍 월잠리",
+     "longitude": 128.67, "latitude": 35.31},
+    {"place_id": "W2", "name": "마산로봇랜드", "address": "경남 창원시 마산합포구 구산면 로봇랜드로 250",
+     "longitude": 128.57, "latitude": 35.10},
+    {"place_id": "W3", "name": "창원시청", "address": "경남 창원시 성산구 중앙대로 151",
+     "longitude": 128.68, "latitude": 35.23},
+]
+STATION = {"place_id": "S1", "name": "창원중앙역", "address": "경남 창원시 의창구 용동로 107",
+           "longitude": 128.69, "latitude": 35.25}
+
+
+class PlacesRegistry(FakeRegistry):
+    """FakeRegistry whose place search returns the listed candidates per query."""
+
+    PLACES = {"로봇랜드": ROBOT_LAND, "창원": CHANGWON, "창원중앙역": [STATION]}
+
+    def invoke(self, name, arguments):
+        if name == "search_place":
+            self.calls[name] += 1
+            self.queries = [*getattr(self, "queries", []), arguments["query"]]
+            places = self.PLACES.get(arguments["query"])
+            if places is None:
+                return failure("NO_RESULT", "일치하는 장소를 찾지 못했습니다.")
+            return success({"ambiguous": len(places) > 1, "candidates": places})
+        return super().invoke(name, arguments)
+
+
+def conditions(**values):
+    return {"turn_role": "conditions", **values}
+
+
+class ConversationTurnTests(unittest.TestCase):
+    """Representative conversations: the model judges each turn, code validates and runs Tools."""
+
+    def setUp(self) -> None:
+        self.settings = replace(get_settings(), openai_api_key="", openai_model="", replan_limit=5)
+        self.now = datetime(2026, 11, 19, 20, 0, tzinfo=SEOUL)
+
+    def agent(self, analyzer, registry=None):
+        self.registry = registry or PlacesRegistry()
+        return PlannerAgent(self.settings, registry=self.registry, analyzer=analyzer, now=lambda: self.now)
+
+    def test_place_name_reply_selects_from_displayed_list_without_new_search(self) -> None:
+        analyzer = ScriptedAnalyzer(
+            conditions(origin_place="창원"),
+            {"turn_role": "select_origin", "selected_choices": [2]},
+        )
+        agent = self.agent(analyzer)
+        first = agent.run(session_id="s", message="창원")
+        self.assertIn("2번. 마산로봇랜드", first["clarification"])
+
+        result = agent.run(session_id="s", message="로봇랜드")
+
+        request = result["parsed_request"]
+        self.assertEqual(request["origin_name"], "마산로봇랜드")
+        self.assertEqual(request["origin_longitude"], 128.57)
+        self.assertEqual(self.registry.queries, ["창원"])
+        seen = analyzer.calls[1]["dialogue"]
+        self.assertEqual(seen["origin_choices"], CHANGWON)
+        self.assertIn("‘창원’ 검색 결과", seen["last_question"])
+        self.assertEqual(result["origin_choices"], [])
+        self.assertIn("기관 종류", result["clarification"])
+
+    def test_region_reply_selects_one_or_narrows_to_matching_candidates(self) -> None:
+        analyzer = ScriptedAnalyzer(
+            conditions(origin_place="로봇랜드"),
+            {"turn_role": "select_origin", "selected_choices": [1]},
+        )
+        agent = self.agent(analyzer)
+        agent.run(session_id="one", message="로봇랜드")
+        result = agent.run(session_id="one", message="창원")
+        self.assertEqual(result["parsed_request"]["origin_place_id"], "R1")
+        self.assertEqual(self.registry.calls["search_place"], 1)
+
+        analyzer = ScriptedAnalyzer(
+            conditions(origin_place="로봇랜드"),
+            {"turn_role": "select_origin", "selected_choices": [2, 3]},
+            {"turn_role": "select_origin", "selected_choices": [2]},
+        )
+        agent = self.agent(analyzer)
+        agent.run(session_id="two", message="로봇랜드")
+        narrowed = agent.run(session_id="two", message="인천")
+        self.assertEqual(narrowed["origin_choices"], ROBOT_LAND[1:])
+        self.assertIn("1번. 로봇랜드 본사", narrowed["final_answer"])
+        self.assertNotIn("마산로봇랜드", narrowed["final_answer"])
+        self.assertEqual(narrowed["tool_calls"], [])
+        # Numbers now refer to the narrowed list the user just saw.
+        result = agent.run(session_id="two", message="체험관 쪽")
+        self.assertEqual(analyzer.calls[2]["dialogue"]["origin_choices"], ROBOT_LAND[1:])
+        self.assertEqual(result["parsed_request"]["origin_place_id"], "R3")
+        self.assertEqual(self.registry.calls["search_place"], 1)
+
+    def test_selection_outside_the_displayed_list_asks_again(self) -> None:
+        analyzer = ScriptedAnalyzer(
+            conditions(origin_place="로봇랜드"),
+            {"turn_role": "select_origin", "selected_choices": [7]},
+        )
+        agent = self.agent(analyzer)
+        first = agent.run(session_id="s", message="로봇랜드")
+        retry = agent.run(session_id="s", message="그거")
+        self.assertEqual(retry["clarification"], first["clarification"])
+        self.assertNotIn("origin_place_id", retry["parsed_request"])
+        self.assertEqual(self.registry.calls["search_place"], 1)
+        self.assertEqual(self.registry.calls["search_nearby_institutions"], 0)
+
+    def test_numbered_reply_selects_without_a_model_call(self) -> None:
+        analyzer = ScriptedAnalyzer(conditions(origin_place="로봇랜드", institution_type="pharmacy",
+                                               travel_limit={"kind": "minutes", "minutes": 20}))
+        agent = self.agent(analyzer)
+        agent.run(session_id="s", message="로봇랜드에서 약국 20분 이내")
+        result = agent.run(session_id="s", message="1번이요")
+        self.assertEqual(len(analyzer.calls), 1)
+        self.assertEqual(result["analysis_source"], "choice_number")
+        self.assertEqual(result["parsed_request"]["origin_place_id"], "R1")
+        self.assertTrue(result["selected_candidate"])
+
+    def test_condition_reply_keeps_origin_and_searches_immediately(self) -> None:
+        analyzer = ScriptedAnalyzer(
+            conditions(origin_place="창원중앙역"),
+            conditions(
+                institution_type="hospital",
+                travel_limit={"kind": "minutes", "minutes": 20},
+                departure={"kind": "relative", "offset_minutes": 20},
+            ),
+        )
+        agent = self.agent(analyzer)
+        agent.run(session_id="s", message="창원중앙역")
+        result = agent.run(session_id="s", message="병원으로, 최대 20분, 20분 뒤 출발")
+
+        request = result["parsed_request"]
+        self.assertEqual(request["origin_name"], "창원중앙역")
+        self.assertEqual(request["institution_type"], "hospital")
+        self.assertEqual(request["max_travel_seconds"], 20 * 60)
+        self.assertEqual(request["departure_at"], self.now + timedelta(minutes=20))
+        self.assertEqual(self.registry.calls["search_place"], 1)
+        self.assertTrue(result["selected_candidate"])
+
+    def test_unclear_minutes_are_confirmed_before_search(self) -> None:
+        for answer, turn, delay, travel in (
+            ("둘 다", conditions(travel_limit={"kind": "minutes", "minutes": 20},
+                                departure={"kind": "relative", "offset_minutes": 20}), 20, 20),
+            ("출발 시간이야", conditions(departure={"kind": "relative", "offset_minutes": 20}), 20, None),
+            ("이동시간", conditions(travel_limit={"kind": "minutes", "minutes": 20}), 0, 20),
+        ):
+            with self.subTest(answer=answer):
+                analyzer = ScriptedAnalyzer(
+                    conditions(origin_place="창원중앙역", institution_type="hospital"),
+                    {"turn_role": "unclear_time", "unclear_durations": [20, 20],
+                     "travel_limit": {"kind": "minutes", "minutes": 20}},
+                    turn,
+                )
+                agent = self.agent(analyzer)
+                agent.run(session_id="s", message="창원중앙역에서 병원")
+                asked = agent.run(session_id="s", message="20분 20분")
+                self.assertEqual(
+                    asked["final_answer"],
+                    "차로 최대 20분이라는 뜻인가요, 20분 뒤 출발한다는 뜻인가요, 아니면 둘 다인가요?",
+                )
+                self.assertNotIn("max_travel_seconds", asked["parsed_request"])
+                self.assertEqual(asked["tool_calls"], [])
+
+                result = agent.run(session_id="s", message=answer)
+                self.assertEqual(analyzer.calls[2]["dialogue"]["pending_durations"], [20, 20])
+                self.assertIn("둘 다인가요", analyzer.calls[2]["dialogue"]["last_question"])
+                request = result["parsed_request"]
+                self.assertEqual(request["origin_name"], "창원중앙역")
+                self.assertEqual(request["departure_at"], self.now + timedelta(minutes=delay))
+                self.assertEqual(result["pending_time_pair"], [])
+                if travel is None:
+                    self.assertEqual(result["missing_fields"], ["max_travel_seconds"])
+                    self.assertEqual(self.registry.calls["search_nearby_institutions"], 0)
+                else:
+                    self.assertEqual(request["max_travel_seconds"], travel * 60)
+                    self.assertTrue(result["selected_candidate"])
+                self.assertEqual(self.registry.calls["search_place"], 1)
+
+    def test_unclear_time_without_the_minutes_in_message_is_ignored(self) -> None:
+        analyzer = ScriptedAnalyzer(
+            conditions(origin_place="창원중앙역"),
+            {"turn_role": "unclear_time", "unclear_durations": [30, 30], "institution_type": "hospital"},
+        )
+        agent = self.agent(analyzer)
+        agent.run(session_id="s", message="창원중앙역")
+        result = agent.run(session_id="s", message="병원으로 할게")
+        self.assertEqual(result["pending_time_pair"], [])
+        self.assertEqual(result["parsed_request"]["institution_type"], "hospital")
+        self.assertIn("최대 이동시간", result["clarification"])
+
+    def test_origin_reset_clears_only_origin_and_next_place_is_searched(self) -> None:
+        full = conditions(origin_place="창원중앙역", institution_type="pharmacy",
+                          travel_limit={"kind": "minutes", "minutes": 20})
+        analyzer = ScriptedAnalyzer(
+            full,
+            {"turn_role": "reset_origin"},
+            conditions(origin_place="로봇랜드"),
+            {"turn_role": "select_origin", "selected_choices": [1]},
+        )
+        agent = self.agent(analyzer)
+        before = agent.run(session_id="s", message="창원중앙역에서 약국 20분 이내")
+        calls = self.registry.calls.copy()
+
+        reset = agent.run(session_id="s", message="거기 말고 출발지 다시 정할래")
+        self.assertEqual(self.registry.calls, calls)
+        self.assertEqual(reset["final_answer"], "새로 어디에서 출발할까요? 역 이름이나 주소를 알려 주세요.")
+        self.assertEqual(reset["missing_fields"], ["origin"])
+        self.assertFalse(any(key.startswith("origin_") for key in reset["parsed_request"]))
+        for key in ("institution_type", "departure_at", "max_travel_seconds"):
+            self.assertEqual(reset["parsed_request"][key], before["parsed_request"][key])
+
+        agent.run(session_id="s", message="로봇랜드")
+        result = agent.run(session_id="s", message="마산")
+        self.assertEqual(result["parsed_request"]["origin_place_id"], "R1")
+        self.assertEqual(result["parsed_request"]["institution_type"], "pharmacy")
+        self.assertTrue(result["selected_candidate"])
+
+    def test_change_with_new_place_is_applied_in_the_same_turn(self) -> None:
+        analyzer = ScriptedAnalyzer(
+            conditions(origin_place="로봇랜드", institution_type="pharmacy",
+                       travel_limit={"kind": "minutes", "minutes": 20}),
+            {"turn_role": "select_origin", "selected_choices": [1]},
+            conditions(origin_place="창원중앙역"),
+        )
+        agent = self.agent(analyzer)
+        agent.run(session_id="s", message="로봇랜드에서 약국 20분 이내")
+        before = agent.run(session_id="s", message="창원에 있는 거")
+        result = agent.run(session_id="s", message="거기 말고 창원중앙역으로 바꿔줘")
+        request = result["parsed_request"]
+        self.assertEqual(request["origin_place_id"], "S1")
+        self.assertEqual(request["max_travel_seconds"], before["parsed_request"]["max_travel_seconds"])
+        self.assertEqual(self.registry.queries, ["로봇랜드", "창원중앙역"])
+        self.assertTrue(result["selected_candidate"])
+
+    def test_reset_label_without_an_origin_does_not_erase_conditions(self) -> None:
+        analyzer = ScriptedAnalyzer({"turn_role": "reset_origin", "institution_type": "hospital"})
+        agent = self.agent(analyzer)
+        result = agent.run(session_id="s", message="병원 갈래")
+        self.assertEqual(result["parsed_request"]["institution_type"], "hospital")
+        self.assertNotIn("새로 어디에서", result["final_answer"])
+
+    def test_resolved_origin_is_reused_on_later_turns(self) -> None:
+        analyzer = ScriptedAnalyzer(
+            conditions(origin_place="창원중앙역", institution_type="pharmacy",
+                       travel_limit={"kind": "minutes", "minutes": 20}),
+            conditions(institution_type="hospital"),
+            conditions(departure={"kind": "relative", "offset_minutes": 10}),
+        )
+        agent = self.agent(analyzer)
+        agent.run(session_id="s", message="창원중앙역에서 약국 20분 이내")
+        agent.run(session_id="s", message="병원으로 바꿔줘")
+        result = agent.run(session_id="s", message="10분 뒤 출발하면?")
+        self.assertEqual(self.registry.calls["search_place"], 1)
+        self.assertEqual(result["parsed_request"]["institution_type"], "hospital")
+        self.assertTrue(result["selected_candidate"])
 
 
 if __name__ == "__main__":

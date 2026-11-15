@@ -16,11 +16,12 @@ object keyed by mode (``{"llm": [20, null], "rules": [null]}``). ``null`` means
 the field must stay empty so the planner asks the user. A case may override the
 global ``now``.
 
-``rules`` ignores the LLM even when a key is configured. ``llm-only`` measures
-the model plus field verification with no rule override, i.e. how much the LLM
-gets right on its own. ``llm`` uses the
-configured OpenAI model; each case costs one model call. ``last_question`` in a
-case is recorded for the next analyzer version and is not sent yet.
+``rules`` ignores the LLM even when a key is configured. ``llm`` runs the
+planner's analysis stage, where the model judges the turn and code only
+validates it (rules run only if the model call fails). ``llm-only`` checks the
+model output plus field verification without the planner. Each LLM case costs
+one model call. A case may carry ``last_question``, ``origin_choices`` and
+``pending_durations`` to describe the dialogue the message answers.
 """
 
 from __future__ import annotations
@@ -59,13 +60,19 @@ class _RecordingAnalyzer:
         self.last_raw: dict[str, Any] | None = None
 
     def analyze(
-        self, message: str, *, previous: Any, now: datetime, awaiting: Any = ()
+        self,
+        message: str,
+        *,
+        previous: Any,
+        now: datetime,
+        awaiting: Any = (),
+        dialogue: Any = None,
     ) -> dict[str, Any]:
         self.last_error = None
         self.last_raw = None
         try:
             self.last_raw = self.inner.analyze(
-                message, previous=previous, now=now, awaiting=awaiting
+                message, previous=previous, now=now, awaiting=awaiting, dialogue=dialogue
             )
             return self.last_raw
         except Exception as error:
@@ -124,10 +131,21 @@ def _analyze_llm_only(
             previous=previous,
             now=now,
             awaiting=list(case.get("awaiting") or []),
+            dialogue={
+                "last_question": case.get("last_question") or "",
+                "origin_choices": list(case.get("origin_choices") or []),
+                "pending_durations": list(case.get("pending_durations") or []),
+            },
         )
     except Exception:
         return {"parsed_request": previous, "analysis_source": "llm_failed"}
-    fields, _ = interpret_llm_output(raw, case["message"], previous=previous, now=now)
+    fields, _ = interpret_llm_output(
+        raw,
+        case["message"],
+        previous=previous,
+        now=now,
+        pending_minutes=list(case.get("pending_durations") or []),
+    )
     merged = {**previous, **fields}
     # Same current-time default the planner applies when only the time is missing.
     if (
@@ -176,6 +194,9 @@ def run(mode: str) -> dict[str, Any]:
                     "user_message": case["message"],
                     "parsed_request": dict(case["previous"]),
                     "missing_fields": list(case.get("awaiting") or []),
+                    "clarification": case.get("last_question") or "",
+                    "origin_choices": list(case.get("origin_choices") or []),
+                    "pending_time_pair": list(case.get("pending_durations") or []),
                 }
             )
         actual = _actual(update["parsed_request"], now)

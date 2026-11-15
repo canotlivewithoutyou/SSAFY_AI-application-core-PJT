@@ -11,6 +11,34 @@
   },
   "cases": [
     {
+      "id": "real-prefixed-limit-and-departure",
+      "group": "real",
+      "previous": {"origin_query": "창원중앙역"},
+      "last_question": null,
+      "awaiting": ["institution_type", "departure_at", "max_travel_seconds"],
+      "message": "병원으로, 최대 20분, 20분뒤 출발",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "hospital",
+        "departure": "14:20",
+        "travel": 20
+      }
+    },
+    {
+      "id": "real-changwon-hospital-follow-up",
+      "group": "real",
+      "previous": {"origin_query": "창원 중앙역"},
+      "last_question": null,
+      "awaiting": ["institution_type", "departure_at", "max_travel_seconds"],
+      "message": "병원, 20분뒤 출발, 20분",
+      "expect": {
+        "origin": "창원 중앙역",
+        "type": "hospital",
+        "departure": "14:20",
+        "travel": 20
+      }
+    },
+    {
       "id": "full-sentence",
       "previous": {},
       "last_question": null,
@@ -740,6 +768,102 @@
             null
           ]
         }
+      }
+    },
+    {
+      "id": "dlg-choice-name",
+      "group": "dialogue",
+      "previous": {"origin_query": "창원"},
+      "last_question": "‘창원’ 검색 결과 중 어디에서 출발하시나요?\n1번. 주남저수지 (경남 창원시 의창구 동읍 월잠리)\n2번. 마산로봇랜드 (경남 창원시 마산합포구 구산면 로봇랜드로 250)\n3번. 창원시청 (경남 창원시 성산구 중앙대로 151)\n번호, 장소명 또는 지역명으로 답해 주세요. 다른 곳이면 정확한 출발지를 알려 주세요.",
+      "origin_choices": [
+        {"name": "주남저수지", "address": "경남 창원시 의창구 동읍 월잠리", "longitude": 128.67, "latitude": 35.31, "place_id": "W1"},
+        {"name": "마산로봇랜드", "address": "경남 창원시 마산합포구 구산면 로봇랜드로 250", "longitude": 128.57, "latitude": 35.1, "place_id": "W2"},
+        {"name": "창원시청", "address": "경남 창원시 성산구 중앙대로 151", "longitude": 128.68, "latitude": 35.23, "place_id": "W3"}
+      ],
+      "message": "로봇랜드",
+      "expect": {
+        "origin": "마산로봇랜드"
+      },
+      "awaiting": ["origin"]
+    },
+    {
+      "id": "dlg-choice-region",
+      "group": "dialogue",
+      "previous": {"origin_query": "로봇랜드"},
+      "last_question": "‘로봇랜드’ 검색 결과 중 어디에서 출발하시나요?\n1번. 마산로봇랜드 (경남 창원시 마산합포구 구산면 로봇랜드로 250)\n2번. 로봇랜드 본사 (인천 서구 로봇랜드로 155-11)\n3번. 로봇체험관 (인천 서구 청라대로 10)\n번호, 장소명 또는 지역명으로 답해 주세요. 다른 곳이면 정확한 출발지를 알려 주세요.",
+      "origin_choices": [
+        {"name": "마산로봇랜드", "address": "경남 창원시 마산합포구 구산면 로봇랜드로 250", "longitude": 128.57, "latitude": 35.1, "place_id": "R1"},
+        {"name": "로봇랜드 본사", "address": "인천 서구 로봇랜드로 155-11", "longitude": 126.63, "latitude": 37.53, "place_id": "R2"},
+        {"name": "로봇체험관", "address": "인천 서구 청라대로 10", "longitude": 126.64, "latitude": 37.54, "place_id": "R3"}
+      ],
+      "message": "창원",
+      "expect": {
+        "origin": "마산로봇랜드"
+      },
+      "awaiting": ["origin"]
+    },
+    {
+      "id": "dlg-keep-origin-mixed",
+      "group": "dialogue",
+      "previous": {"origin_query": "창원중앙역", "origin_name": "창원중앙역", "origin_longitude": 128.69, "origin_latitude": 35.25},
+      "last_question": "입력하신 출발지(창원중앙역)를 기준으로 찾을게요. 기관 종류(병원 또는 약국), 최대 이동시간 정보가 필요해요. 출발 시각을 생략하면 지금 출발로 계산해요.",
+      "message": "병원으로, 최대 20분, 20분 뒤 출발",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "hospital",
+        "departure": "14:20",
+        "travel": 20
+      },
+      "awaiting": ["institution_type", "departure_at", "max_travel_seconds"]
+    },
+    {
+      "id": "dlg-unclear-pair",
+      "group": "dialogue",
+      "previous": {"origin_query": "창원중앙역", "origin_name": "창원중앙역", "origin_longitude": 128.69, "origin_latitude": 35.25, "institution_type": "hospital"},
+      "last_question": "입력하신 출발지(창원중앙역)를 기준으로 찾을게요. 최대 이동시간 정보가 필요해요. 출발 시각을 생략하면 지금 출발로 계산해요.",
+      "message": "20분 20분",
+      "expect": {
+        "origin": "창원중앙역",
+        "departure": null,
+        "travel": null
+      },
+      "awaiting": ["departure_at", "max_travel_seconds"]
+    },
+    {
+      "id": "dlg-unclear-both",
+      "group": "dialogue",
+      "previous": {"origin_query": "창원중앙역", "origin_name": "창원중앙역", "origin_longitude": 128.69, "origin_latitude": 35.25, "institution_type": "hospital"},
+      "last_question": "차로 최대 20분이라는 뜻인가요, 20분 뒤 출발한다는 뜻인가요, 아니면 둘 다인가요?",
+      "pending_durations": [20, 20],
+      "message": "둘 다",
+      "expect": {
+        "origin": "창원중앙역",
+        "departure": "14:20",
+        "travel": 20
+      }
+    },
+    {
+      "id": "dlg-reset-only",
+      "group": "dialogue",
+      "previous": {"origin_query": "창원중앙역", "origin_name": "창원중앙역", "origin_longitude": 128.69, "origin_latitude": 35.25, "institution_type": "pharmacy", "max_travel_seconds": 1200},
+      "last_question": null,
+      "message": "거기 말고 출발지 다시 정할래",
+      "expect": {
+        "origin": {"llm": [null], "rules": [null, "창원중앙역"]},
+        "type": "pharmacy",
+        "travel": 20
+      }
+    },
+    {
+      "id": "dlg-reset-with-place",
+      "group": "dialogue",
+      "previous": {"origin_query": "마산로봇랜드", "origin_longitude": 128.57, "origin_latitude": 35.1, "institution_type": "pharmacy", "max_travel_seconds": 1200},
+      "last_question": null,
+      "message": "창원중앙역으로 바꿔줘",
+      "expect": {
+        "origin": {"llm": ["창원중앙역"], "rules": ["창원중앙역", "마산로봇랜드"]},
+        "type": "pharmacy",
+        "travel": 20
       }
     }
   ]

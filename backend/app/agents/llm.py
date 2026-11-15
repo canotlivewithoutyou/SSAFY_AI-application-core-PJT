@@ -55,8 +55,32 @@ class TravelLimit(BaseModel):
     )
 
 
+TurnRole = Literal["conditions", "select_origin", "reset_origin", "unclear_time", "help", "other"]
+
+
 class RequestAnalysis(BaseModel):
-    intent: Literal["visit_plan", "help", "other"] = "visit_plan"
+    turn_role: TurnRole = Field(
+        default="conditions",
+        description=(
+            "이번 메시지가 대화에서 맡은 역할. "
+            "conditions: 새 검색이거나 조건을 추가·변경함. "
+            "select_origin: 직전에 보여준 출발지 후보 중 하나 이상을 가리킴. "
+            "reset_origin: 정한 출발지를 취소하거나 다시 정하겠다고 함. "
+            "unclear_time: 시간 표현이 이동시간 상한인지 출발 지연인지 알 수 없음. "
+            "help: 사용법 질문. other: 방문 계획과 무관"
+        ),
+    )
+    selected_choices: list[int] = Field(
+        default_factory=list,
+        description=(
+            "select_origin일 때 사용자가 가리킨 후보 번호. 이름 일부나 주소의 지역으로 가리켜도 "
+            "해당하는 번호를 적는다. 해당하는 후보가 여러 곳이면 모두 적는다"
+        ),
+    )
+    unclear_durations: list[int] = Field(
+        default_factory=list,
+        description="unclear_time일 때 역할이 불분명한 분 값을 메시지에 나온 순서대로. 한 시간 → 60",
+    )
     origin_place: str | None = Field(
         default=None,
         description=(
@@ -90,24 +114,45 @@ class Analyzer(Protocol):
         previous: Mapping[str, Any],
         now: datetime,
         awaiting: Sequence[str] = (),
+        dialogue: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]: ...
 
 
 ANALYSIS_INSTRUCTIONS = """\
-너는 야간·휴일 병원·약국 방문 계획 서비스의 요청 분석기다.
-사용자의 최신 메시지에서 이번 턴에 새로 말한 조건만 추출한다.
+너는 야간·휴일 병원·약국 방문 계획 서비스의 대화 분석기다.
+직전 질문, 보여준 후보, 이미 정한 조건을 보고 최신 메시지가 대화에서 어떤 역할인지 판단하고,
+이번 턴에 새로 말하거나 바꾼 조건만 추출한다.
 
-규칙
-- 메시지에 없는 값은 만들지 않는다. 이전 대화 값을 다시 적지 않는다. 바뀌지 않은 항목은 null.
+역할 판단
+- 직전에 출발지 후보를 보여줬고 사용자가 그중 하나를 이름 일부, 지역, 번호로 가리키면 select_origin이다.
+  후보 주소의 시·군·구와 사용자가 말한 지역을 비교한다. 해당 후보가 여러 곳이면 모두 적는다.
+  이때 origin_place는 null이다. 후보에 없는 다른 장소를 말하면 conditions로 origin_place를 적는다.
+- 출발지를 바꾸겠다는 뜻만 있고 새 장소가 없으면 reset_origin, origin_place는 null.
+  새 장소까지 말했으면 conditions로 그 장소를 origin_place에 적는다.
+- 분 단위 시간이 이동시간 상한인지 출발까지 남은 시간인지 메시지와 직전 질문으로 가릴 수 없으면 unclear_time이다.
+  '최대', '안에', '이내', '뒤', '후' 같은 표지가 있으면 분명한 것이다.
+  직전 질문이 시간의 뜻을 물었고 사용자가 '둘 다', '출발만', '이동시간이야'처럼 답하면 그 답에 맞춰
+  travel_limit과 departure(relative)를 채우고 conditions로 둔다.
+- 한 메시지에 여러 조건이 섞여 있으면 모두 추출한다.
+
+추출 규칙
+- 메시지에 없는 값은 만들지 않는다. 이미 정한 조건을 다시 적지 않는다. 바뀌지 않은 항목은 null.
+- 출발지를 바꿔도 기관 종류·시각·이동시간은 다시 적지 않는다. 코드가 기존 값을 유지한다.
 - 날짜와 시각을 계산하지 않는다. 사용자가 말한 시·분·날짜 단어만 구성요소로 적는다.
-- 직전 질문에 대한 짧은 답이면 그 질문의 항목으로 해석한다. 예: 이동시간을 물었는데 '20분'이라고 답하면 travel_limit.
-- 직전 질문 없이 '병원 20분'처럼 숫자만 있어 뜻이 애매하면 그 항목은 null로 둔다.
+- 직전 질문이 한 항목만 물었고 사용자가 짧게 답하면 그 항목으로 해석한다.
 
-예시 (평가 세트와 다른 문장)
+예시 (실제 검증 문장과 다른 문장)
+- 후보: 1번 해운대해수욕장(부산 해운대구), 2번 해운대온천(경북 울진군) / 메시지 '부산이요' → select_origin [1]
+- 후보: 1번 중앙공원(대전 서구), 2번 중앙공원(대전 유성구), 3번 중앙공원(광주 서구) / '대전' → select_origin [1, 2]
+- 정한 출발지 있음 / '아까 그 역은 빼고 출발 장소 새로 할게' → reset_origin
+- 정한 출발지 있음 / '출발은 수원역으로 바꿀래' → conditions, origin_place '수원역'
+- 직전 질문: 이동시간 상한과 출발 시각 / '15분 15분' → unclear_time [15, 15]
+- 직전 질문: '최대 15분이라는 뜻인가요, 15분 뒤 출발한다는 뜻인가요, 아니면 둘 다인가요?' / '둘 다' → travel_limit 15, departure relative 15
 - '김포공항에서 새벽 1시 40분에 약국 25분 이내' → origin_place '김포공항', pharmacy, clock hour 1 minute 40 am_pm_stated true, minutes 25
-- '출발은 노원역으로 할게. 안과 가야 돼' → origin_place '노원역', hospital
-- '편의점 앞인데 소화제 사야 해' → origin_place null, pharmacy
 """
+
+
+CONTEXT_FIELDS = ("origin_query", "origin_name", "origin_address", "institution_type", "departure_at", "max_travel_seconds")
 
 
 class OpenAIAnalyzer:
@@ -128,20 +173,38 @@ class OpenAIAnalyzer:
         previous: Mapping[str, Any],
         now: datetime,
         awaiting: Sequence[str] = (),
+        dialogue: Mapping[str, Any] | None = None,
     ) -> str:
+        dialogue = dialogue or {}
         context = {
             key: (value.isoformat() if isinstance(value, datetime) else value)
             for key, value in previous.items()
-            if key in {"origin_query", "institution_type", "departure_at", "max_travel_seconds"}
+            if key in CONTEXT_FIELDS and value is not None
         }
         asked = ", ".join(FIELD_LABELS.get(field, field) for field in awaiting) or "없음"
-        return (
-            f"{ANALYSIS_INSTRUCTIONS}\n"
-            f"현재 시각(Asia/Seoul): {now.strftime('%Y-%m-%d %H:%M')} ({'월화수목금토일'[now.weekday()]}요일)\n"
-            f"이전 대화에서 정해진 조건: {context or '없음'}\n"
-            f"직전에 서비스가 물어본 항목: {asked}\n"
-            f"최신 메시지: {message}"
-        )
+        lines = [
+            ANALYSIS_INSTRUCTIONS,
+            f"현재 시각(Asia/Seoul): {now.strftime('%Y-%m-%d %H:%M')} ({'월화수목금토일'[now.weekday()]}요일)",
+            f"이미 정한 조건: {context or '없음'}",
+            f"아직 확인 중인 항목: {asked}",
+        ]
+        question = str(dialogue.get("last_question") or "").strip()
+        lines.append(f"직전 질문 원문: {question[:600] if question else '없음'}")
+        choices = dialogue.get("origin_choices") or []
+        if choices:
+            lines.append("직전에 보여준 출발지 후보:")
+            lines.extend(
+                f"{index}번. {place.get('name')} ({place.get('address')})"
+                for index, place in enumerate(choices, 1)
+            )
+        durations = dialogue.get("pending_durations") or []
+        if durations:
+            lines.append(
+                "뜻을 확인 중인 시간 값(분, 순서대로 이동시간 후보, 출발 지연 후보): "
+                + ", ".join(str(value) for value in durations)
+            )
+        lines.append(f"최신 메시지: {message}")
+        return "\n".join(lines)
 
     def analyze(
         self,
@@ -150,9 +213,12 @@ class OpenAIAnalyzer:
         previous: Mapping[str, Any],
         now: datetime,
         awaiting: Sequence[str] = (),
+        dialogue: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         structured = self.model.with_structured_output(RequestAnalysis)
-        prompt = self.build_prompt(message, previous=previous, now=now, awaiting=awaiting)
+        prompt = self.build_prompt(
+            message, previous=previous, now=now, awaiting=awaiting, dialogue=dialogue
+        )
         result = structured.invoke(prompt)
         if isinstance(result, BaseModel):
             return result.model_dump()

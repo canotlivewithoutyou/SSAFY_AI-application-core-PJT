@@ -66,12 +66,12 @@
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | `query`, `resolved_query` | string | 요청 검색어와 실제 검색어 |
-| `ambiguous` | boolean | 서로 다른 시·도에 같은 이름이 있으면 `true` |
+| `ambiguous` | boolean | 검색어와 지역으로 출발지 한 곳을 특정하기 어려우면 `true`. 같은 구에서도 역과 터미널처럼 후보가 갈릴 수 있음 |
 | `candidates[]` | PlaceCandidate | `place_id`, `name`, `address`, `longitude`, `latitude`, `category`, `phone`, `place_url` |
 | `source` | string | `Kakao Local keyword search` |
 
 고유 실패: `NO_RESULT`(일치하는 장소 없음).
-`ambiguous=true`이면 Agent는 기관 조회를 하지 않고 후보 3곳을 보여 주며 출발지를 되묻습니다.
+`ambiguous=true`이면 Agent는 후보를 최대 3곳까지 이름·주소와 함께 번호로 안내합니다. 번호, 장소명 일부 또는 주소의 지역명으로 답하면 직전 목록에서 일치하는 후보를 찾습니다. 한 곳이면 해당 좌표와 기존 방문 조건으로 이어가고, 여러 곳이면 그 후보들만 다시 보여 줍니다.
 
 ### 3.2 `search_nearby_institutions` — 주변 병원·약국 후보
 

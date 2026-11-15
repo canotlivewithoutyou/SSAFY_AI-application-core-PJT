@@ -73,6 +73,20 @@ class ExternalToolHandlerTests(unittest.TestCase):
         self.assertFalse(resolved.data["ambiguous"])
         self.assertNotIn("test-kakao", str(ambiguous.to_dict()))
 
+    def test_partial_name_in_one_district_needs_confirmation(self) -> None:
+        documents = [
+            {"id": "1", "place_name": "동대구터미널", "road_address_name": "대구 동구 동부로 149",
+             "x": "128.63", "y": "35.87"},
+            {"id": "2", "place_name": "동대구역", "road_address_name": "대구 동구 동대구로 550",
+             "x": "128.62", "y": "35.88"},
+        ]
+        http = RoutingGet([("keyword.json", FakeResponse(payload={"documents": documents}))])
+        handlers = ExternalToolHandlers(self.settings, http_get=http)
+        self.assertTrue(handlers.search_place(query="동대구").data["ambiguous"])
+        exact = handlers.search_place(query="동대구역").data
+        self.assertFalse(exact["ambiguous"])
+        self.assertEqual(exact["candidates"][0]["place_id"], "2")
+
     def test_nearby_hpid_is_passed_to_holiday_detail(self) -> None:
         nearby_xml = """
         <response><header><resultCode>00</resultCode><resultMsg>OK</resultMsg></header>

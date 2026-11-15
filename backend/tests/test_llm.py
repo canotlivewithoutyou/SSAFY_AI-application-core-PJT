@@ -63,9 +63,18 @@ class AnalysisPromptTests(unittest.TestCase):
             previous={"origin_query": "창원중앙역", "origin_longitude": 128.6},
             now=now,
             awaiting=["max_travel_seconds"],
+            dialogue={
+                "last_question": "최대 이동시간 정보가 필요해요.",
+                "origin_choices": [{"name": "마산로봇랜드", "address": "경남 창원시 마산합포구", "longitude": 128.5}],
+                "pending_durations": [20, 20],
+            },
         )
 
-        self.assertIn("직전에 서비스가 물어본 항목: 최대 이동시간", prompt)
+        self.assertIn("아직 확인 중인 항목: 최대 이동시간", prompt)
+        self.assertIn("직전 질문 원문: 최대 이동시간 정보가 필요해요.", prompt)
+        self.assertIn("1번. 마산로봇랜드 (경남 창원시 마산합포구)", prompt)
+        self.assertIn("뜻을 확인 중인 시간 값", prompt)
+        self.assertNotIn("128.5", prompt)
         self.assertIn("창원중앙역", prompt)
         self.assertNotIn("128.6", prompt)
         self.assertIn("2026-11-23 14:00 (월요일)", prompt)

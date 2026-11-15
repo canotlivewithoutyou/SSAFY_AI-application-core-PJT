@@ -23,8 +23,8 @@
 | 구성 요소 | 파일 | 역할 |
 |---|---|---|
 | 메인 Agent | `agents/planner.py` | 요청 분석 → 계획 → Tool 실행 → 제약 판단 → 재계획/응답 |
-| 요청 분석 LLM | `agents/llm.py` | 구조화 출력(`RequestAnalysis`)으로 이번 턴에 말한 조건의 구성요소만 추출. 실패하면 규칙 추출로 대체 |
-| 규칙 추출·LLM 검증 | `agents/parsing.py` | 메시지에 명시된 값만 추출 (출발지, 기관 종류, 시각, 이동시간 상한). LLM 출력의 메시지 근거 검증과 날짜 계산 |
+| 요청 분석 LLM | `agents/llm.py` | 구조화 출력(`RequestAnalysis`)으로 이번 턴의 역할(새 조건, 후보 선택, 출발지 재설정, 시간 확인 필요)과 바뀐 조건을 판단. 실패하면 규칙 추출로 대체 |
+| LLM 판단 검증·비상 규칙 | `agents/parsing.py` | LLM 판단 검증(`interpret_llm_turn`: 후보 번호가 보여준 목록에 있는지, 값의 근거가 메시지나 직전 질문에 있는지)과 날짜 계산. LLM이 없거나 실패할 때만 쓰는 명시값 규칙 추출 |
 | 판정 로직 | `services/availability.py` | 도착 시각과 운영 구간 비교 (LLM 미사용) |
 | 이벤트 계약·버스 | `events.py` | `ExecutionEvent`, `EventPublisher`, `EventBus`, 비밀값 마스킹 |
 | 로깅 서브 Agent | `agents/logging_agent.py` | 이벤트 구독 → SQLite 저장 (LLM 미사용) |
@@ -42,7 +42,7 @@ START → analyze_request → build_plan → execute_tools → judge_constraints
 
 | 단계 | 입력 (상태) | 처리 | 출력 (상태) |
 |---|---|---|---|
-| `analyze_request` | `user_message`, 이전 `parsed_request`, `tool_cache`, `candidates` | LLM 분석 → 메시지 근거 검증(`interpret_llm_output`) → 규칙 추출로 덮어씀(7.3절). 직전 턴의 `missing_fields`를 '직전 질문'으로 함께 사용. 출발 시각이 없고 나머지가 있으면 현재 시각으로 기본값. 출발지가 바뀌면 이전 좌표 삭제. 같은 출발 좌표·기관 종류면 이전 후보 목록 유지 | `parsed_request`, `analysis_source`, `analysis_reason`, 이번 요청용 초기화 값 |
+| `analyze_request` | `user_message`, 이전 `parsed_request`, 직전 질문(`clarification`), `origin_choices`, `pending_time_pair`, `tool_cache`, `candidates` | LLM 턴 판단 → 코드 검증(`interpret_llm_turn`, 7.3절) → 바뀐 조건만 갱신. 후보 선택이면 보여준 후보의 좌표를 그대로 사용. "2번"처럼 번호만 답하면 LLM을 부르지 않음. 출발 시각이 없고 나머지가 있으면 현재 시각으로 기본값. 출발지가 바뀌면 이전 좌표 삭제. 같은 출발 좌표·기관 종류면 이전 후보 목록 유지 | `parsed_request`, `analysis_source`, `analysis_reason`, 이번 요청용 초기화 값 |
 | `build_plan` | `parsed_request` | 필요한 Tool과 순서 결정. 좌표가 없으면 `search_place`, 조건이 모두 있으면 후보·상세·경로·판정 | `plan`(Tool 목록), `missing_fields` |
 | `execute_tools` | `plan`, `parsed_request`, `candidates`, `visited_institution_ids`, `tool_cache` | 출발지 검색(동명이면 되묻기, 결과 없으면 출발지를 비우고 되묻기) → 누락 조건 확인 → 후보 조회(없을 때만) → 미방문 첫 후보의 상세 → 경로 | `current_candidate`, `current_detail`, `current_route`, `tool_calls`, `tool_cache`, `clarification` 또는 `stop_reason` |
 | `judge_constraints` | 현재 후보의 상세·경로, 이동시간 상한 | `evaluate_visit`으로 판정. 선택 또는 제외 사유 기록, 재계획 여부 결정 | `selected_candidate` 또는 `exclusions`, `needs_replan`, `stop_reason` |
@@ -108,7 +108,7 @@ START → analyze_request → build_plan → execute_tools → judge_constraints
 | `request.received` / `request.completed` | 채팅 서비스 | 메시지 길이 / `status`, `tool_calls`, `tool_call_count`, `replan_count` + 전체 `duration_ms` |
 | `setup.required` | 채팅 서비스 | `missing_settings` (변수 이름만) |
 | `stage.entered` / `stage.exited` | 모든 그래프 노드 | 종료 시 `status`, `duration_ms` |
-| `llm.decision` / `analysis.completed` | `analyze_request` | `decision_maker`(`llm`/`rules`), `source`, `reason`, `extracted_fields`, `llm_error_type`(LLM 실패 시 예외 클래스 이름), `llm_rejected_fields`(근거 검증에서 버린 필드 이름. 값은 남기지 않음) |
+| `llm.decision` / `analysis.completed` | `analyze_request` | `decision_maker`(`llm`/`rules`), `source`(`llm`/`rules`/`rules_fallback`/`choice_number`), `turn_role`, `reason`, `extracted_fields`, `changed_fields`(이번 턴에 바뀐 필드), `selected_origin`(후보에서 고른 장소 이름), `llm_error_type`(LLM 실패 시 예외 클래스 이름), `llm_rejected_fields`(근거 검증에서 버린 필드 이름. 값은 남기지 않음) |
 | `plan.created` | `build_plan` | `steps`, `missing_fields` |
 | `tool.requested` / `tool.responded` | `execute_tools` | `tool`, `arguments`, `attempt` / `ok`, `error_code`, `error_message` + `duration_ms` |
 | `tool.cache_hit` | `execute_tools` | `tool`, `arguments`, `ok`, `attempt` |
@@ -152,22 +152,25 @@ LangGraph `InMemorySaver`에 `thread_id = session_id`로 상태를 보관합니�
 
 Tool 선택은 LLM이 아니라 `build_plan`이 분석된 조건으로 정합니다. 필요한 Tool 순서가 조건(좌표 유무, 누락 필드)에 따라 정해지는 도메인이라, 같은 입력에 늘 같은 계획이 나오도록 규칙으로 두었습니다.
 
-프롬프트에는 최신 메시지, 현재 시각과 요일, 이전 대화에서 정해진 조건(출발지·기관 종류·출발 시각·이동시간 상한만, 좌표 제외), 직전에 서비스가 물어본 항목을 넣습니다. 예시 3개는 평가 세트 문장과 겹치지 않게 작성했습니다.
+프롬프트에는 최신 메시지, 현재 시각과 요일, 이미 정한 조건(출발지 이름·주소, 기관 종류, 출발 시각, 이동시간 상한. 좌표 제외), 아직 확인 중인 항목, 직전 질문 원문, 직전에 보여준 출발지 후보(번호·이름·주소), 뜻을 확인 중인 시간 값을 넣습니다. 예시는 평가 세트와 대표 대화 문장과 겹치지 않게 작성했습니다.
 
 ### 7.2 출력 스키마 `RequestAnalysis`
 
-LLM은 이번 턴에 사용자가 새로 말한 값의 구성요소만 냅니다. 날짜와 시각은 계산하지 않습니다.
+LLM은 이번 메시지가 대화에서 맡은 역할과, 이번 턴에 사용자가 새로 말하거나 바꾼 값의 구성요소만 냅니다. 날짜와 시각은 계산하지 않습니다.
 
 | 필드 | 형태 | 설명 |
 |---|---|---|
+| `turn_role` | `conditions` / `select_origin` / `reset_origin` / `unclear_time` / `help` / `other` | 새 검색·조건 추가·변경, 보여준 후보 선택, 출발지만 다시 정하기, 시간 표현의 역할 불분명 |
+| `selected_choices` | 정수 목록 | `select_origin`일 때 가리킨 후보 번호. 여러 곳이 남으면 모두 |
+| `unclear_durations` | 정수 목록 | `unclear_time`일 때 역할이 불분명한 분 값 |
 | `origin_place` | 문자열 또는 null | 출발 장소 이름만. 메시지에 쓰인 그대로. 지시어(집·회사·여기)와 범위 표현(창원 권역 내)은 제외 |
 | `institution_type` | `hospital` / `pharmacy` / null | 진료과·응급실은 병원, 약 사러·처방약은 약국, "A 말고 B"는 B |
 | `departure` | `kind`(`now`/`clock`/`relative`), `day`(오늘/내일/모레), `hour`(0~23), `minute`, `am_pm_stated`, `offset_minutes` | 출발 시점 구성요소 |
 | `travel_limit` | `kind`(`minutes`/`no_limit`), `minutes` | 이동시간 상한. "상관없음"은 `no_limit` → 180분 |
 | `is_public_holiday` | bool 또는 null | 사용자가 공휴일이라고 말했을 때만 |
-| `intent`, `reason` | — | 의도와 추출 근거 한 문장 |
+| `reason` | — | 판단 근거 한 문장 |
 
-### 7.3 LLM 출력 검증과 병합 (`interpret_llm_output`)
+### 7.3 LLM 판단 검증과 적용 (`interpret_llm_turn`)
 
 LLM 값은 메시지에 근거가 있을 때만 받아들입니다. 버린 필드는 이름만 `llm_rejected_fields`에 기록합니다.
 
@@ -177,8 +180,12 @@ LLM 값은 메시지에 근거가 있을 때만 받아들입니다. 버린 필�
 | 출발 시각 `clock` | 메시지에 "N시", 자정, 정오, HH:MM 같은 시각 표현이 있음. 오전·오후 근거가 없으면 가장 가까운 미래 시각 규칙 적용. 날짜가 빠지면 메시지의 내일·모레로 보완 | "한 시간 안에"를 15시로, 오전·오후 없는 "9시"를 오전 확정 |
 | 출발 시각 `relative` | 같은 분량이 "뒤/후/있다가/지나서"와 함께 메시지에 있음 | "한 시간 안에"를 1시간 뒤 출발로 |
 | 이동시간 상한 | 같은 분량이 "뒤/후" 없이 메시지에 있음 | "30분 뒤에 출발"을 이동시간 30분으로 |
+| 시간 확인 질문에 대한 답 | 직전에 뜻을 물은 시간 값(`pending_time_pair`)과 같으면 메시지에 숫자가 없어도 받음 | "둘 다"에 숫자가 없다는 이유로 답을 버림 |
+| 후보 선택 | 번호가 직전에 보여준 후보 목록 안에 있음. 하나면 그 후보의 좌표로 확정, 여럿이면 그 후보만 다시 보여 주고 묻기, 없으면 같은 목록을 다시 묻기 | 보여주지 않은 장소 선택 |
+| 출발지 재설정 | 지울 출발지나 후보가 있음. 새 장소를 함께 말했으면 그 장소로 바로 교체 | 정한 출발지가 없는데 재설정 |
+| 시간 확인 필요 | 불분명하다는 분 값이 메시지에 실제로 있음. 확인 전에는 그 값을 조건에 넣지 않음 | 근거 없는 되묻기 |
 
-검증을 통과한 LLM 값을 먼저 채우고, 규칙 추출로 찾은 명시값으로 덮어씁니다(규칙 우선). 날짜 계산은 LLM 경로와 규칙 경로가 같은 함수(`_resolve_departure`)를 써서, 자정·지난 시각·오전·오후 생략 처리가 두 경로에서 같습니다.
+검증을 통과한 LLM 값만 적용하고, 규칙이 같은 문장을 다시 해석해 덮어쓰지 않습니다(2026-11-24 변경, 이전 정책은 규칙 우선). 이번 턴에 바뀐 필드만 갱신하므로 출발지를 바꿔도 기관 종류·시각·이동시간은 유지됩니다. 규칙 추출은 LLM 키가 없거나 호출이 실패했을 때만 쓰며, 명시값만 뽑고 애매하면 비워 둔 채 묻습니다. 시간 확인 질문은 코드가 만듭니다("차로 최대 20분이라는 뜻인가요, 20분 뒤 출발한다는 뜻인가요, 아니면 둘 다인가요?"). 날짜 계산은 LLM 경로와 규칙 경로가 같은 함수(`_resolve_departure`)를 써서, 자정·지난 시각·오전·오후 생략 처리가 두 경로에서 같습니다.
 
 | 시각 표현 | 처리 |
 |---|---|
@@ -193,8 +200,10 @@ LLM 값은 메시지에 근거가 있을 때만 받아들입니다. 버린 필�
 | 모드 | 의미 | 개편 전 | 개편 후 |
 |---|---|---|---|
 | `rules` | 규칙만 | 16/31 (규칙 보완 전) | 53/53 |
-| `llm` | LLM + 검증 + 규칙 (운영 경로) | 48/53 | 53/53, 홀드아웃 22/22 |
+| `llm` | LLM + 검증 + 규칙 (11/23 기준 운영 경로) | 48/53 | 53/53, 홀드아웃 22/22 |
 | `llm-only` | LLM + 검증, 규칙 없음 | 20/53 | 52/53, 홀드아웃 22/22 |
+
+11/24 개편 후 `llm` 모드는 LLM 판단 + 코드 검증(운영 경로)이며 재측정이 필요합니다. 대표 대화 7건(`group: dialogue`)을 추가해 직전 질문·후보·확인 중인 시간 값을 함께 전달합니다. `rules` 모드는 62/62입니다.
 
 근거 파일: `docs/evidence/eval-analysis-llm.json`, `docs/evidence/eval-analysis-llm-only.json`. 평가 세트·규칙·홀드아웃을 같은 사람이 만들었으므로 일반화 성능을 보장하지 않습니다. 실사용 대화에서 실패 문장을 모아 평가 세트를 늘립니다(`docs/06_실사용_테스트_시나리오.md`).
 

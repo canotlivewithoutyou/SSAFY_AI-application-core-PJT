@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from backend.app.agents.parsing import (
+    interpret_llm_turn,
     extract_explicit_fields,
     interpret_llm_output,
     normalize_llm_fields,
@@ -345,6 +346,48 @@ class LlmEvidenceFollowUpTests(unittest.TestCase):
         ):
             fields, _ = interpret("내일 같은 시간이면?", raw, PREVIOUS)
             self.assertEqual(fields["departure_at"], "11-24 21:00", raw)
+
+
+class LlmTurnValidationTests(unittest.TestCase):
+    NOW = datetime(2026, 11, 23, 14, 0, tzinfo=timezone(timedelta(hours=9)))
+
+    def turn(self, raw, message, **kwargs):
+        return interpret_llm_turn(raw, message, previous=kwargs.pop("previous", {}), now=self.NOW, **kwargs)
+
+    def test_selected_numbers_must_be_on_the_displayed_list(self) -> None:
+        turn = self.turn({"turn_role": "select_origin", "selected_choices": [2, 9, 2]}, "인천", choice_count=3)
+        self.assertEqual(turn["choices"], [2])
+        turn = self.turn({"turn_role": "select_origin", "selected_choices": [9]}, "그거", choice_count=3)
+        self.assertEqual((turn["role"], turn["choices"]), ("select_origin", []))
+        self.assertIn("selected_choices", turn["rejected"])
+        turn = self.turn({"turn_role": "select_origin", "selected_choices": [1]}, "1번", choice_count=0)
+        self.assertEqual(turn["role"], "conditions")
+
+    def test_answer_to_time_question_may_reuse_the_asked_minutes(self) -> None:
+        raw = {"travel_limit": {"kind": "minutes", "minutes": 20},
+               "departure": {"kind": "relative", "offset_minutes": 20}}
+        answered = self.turn(raw, "둘 다", pending_minutes=[20, 20])
+        self.assertEqual(answered["fields"]["max_travel_seconds"], 1200)
+        self.assertEqual(answered["fields"]["departure_at"], self.NOW + timedelta(minutes=20))
+        unasked = self.turn(raw, "둘 다")
+        self.assertNotIn("max_travel_seconds", unasked["fields"])
+        self.assertNotIn("departure_at", unasked["fields"])
+
+    def test_unclear_minutes_must_appear_in_the_message(self) -> None:
+        turn = self.turn({"turn_role": "unclear_time", "unclear_durations": [20, 20]}, "20분 20분")
+        self.assertEqual(turn["unclear_durations"], [20, 20])
+        turn = self.turn({"turn_role": "unclear_time", "unclear_durations": [20, 20]}, "병원으로")
+        self.assertEqual(turn["role"], "conditions")
+
+    def test_reset_needs_something_to_reset(self) -> None:
+        self.assertEqual(self.turn({"turn_role": "reset_origin"}, "다시 할래")["role"], "conditions")
+        self.assertEqual(
+            self.turn({"turn_role": "reset_origin"}, "다시 할래", has_origin=True)["role"], "reset_origin"
+        )
+
+    def test_rule_fallback_never_takes_a_request_sentence_as_origin(self) -> None:
+        for message in ("거기 말고 출발지 다시 정할래", "출발지 새로 골라 줘"):
+            self.assertNotIn("origin_query", extract_explicit_fields(message, now=self.NOW))
 
 
 if __name__ == "__main__":
