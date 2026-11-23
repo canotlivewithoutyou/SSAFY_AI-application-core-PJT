@@ -30,7 +30,7 @@ MEDICAL_NOTICE = (
 MISSING_LABELS = {
     "origin": "출발지",
     "institution_type": "기관 종류(병원 또는 약국)",
-    "departure_at": "출발 날짜와 시각",
+    "departure_at": "출발 날짜와 시각(생략하면 지금 출발)",
     "max_travel_seconds": "최대 이동시간",
 }
 
@@ -216,8 +216,11 @@ class PlannerAgent:
         previous = dict(state.get("parsed_request") or {})
         current = self.now().astimezone(SEOUL)
         merged = dict(previous)
+        # The tomorrow-assumption notice belongs to the turn that made it.
+        merged.pop("departure_rolled_over", None)
         analysis_source = "rules"
         analysis_reason = "명시된 장소·기관·시간·이동 상한을 규칙으로 추출했습니다."
+        analysis_error: str | None = None
 
         if self.analyzer is not None:
             try:
@@ -229,8 +232,11 @@ class PlannerAgent:
                 merged.update(normalize_llm_fields(raw_analysis))
                 analysis_source = "llm+rules"
                 analysis_reason = str(raw_analysis.get("reason") or analysis_reason)
-            except Exception:
+            except Exception as error:
                 analysis_source = "rules_fallback"
+                # Exception type only (e.g. AuthenticationError); never the message,
+                # which may echo request details.
+                analysis_error = type(error).__name__
                 analysis_reason = "LLM 분석 실패 후 명시값 규칙으로 안전하게 분석했습니다."
 
         explicit = extract_explicit_fields(
@@ -310,6 +316,7 @@ class PlannerAgent:
                 "source": analysis_source,
                 "reason": analysis_reason,
                 "extracted_fields": sorted(merged),
+                "llm_error_type": analysis_error,
             },
         )
         return update
@@ -410,7 +417,16 @@ class PlannerAgent:
         if request.get("origin_longitude") is None or request.get("origin_latitude") is None:
             origin_query = str(request.get("origin_query") or "").strip()
             if not origin_query:
-                update["clarification"] = "출발지를 알려 주세요. 예: ‘성남 판교역 신분당선’."
+                labels = ", ".join(MISSING_LABELS[field] for field in _missing_fields(request))
+                update.update(
+                    {
+                        "missing_fields": _missing_fields(request),
+                        "clarification": (
+                            f"계산하려면 {labels}을(를) 알려 주세요. "
+                            "예: ‘창원중앙역에서 차로 20분 안에 갈 약국 찾아줘’."
+                        ),
+                    }
+                )
                 return update
             place_result = self._invoke_tool(
                 state,
@@ -420,6 +436,39 @@ class PlannerAgent:
                 calls,
             )
             update.update({"tool_cache": cache, "tool_calls": calls})
+            if (
+                not place_result.ok
+                and place_result.error is not None
+                and place_result.error.code == "NO_RESULT"
+            ):
+                # A wrongly extracted or misspelled origin should not end the
+                # conversation. Drop it so the next short reply can become the
+                # origin, and keep every other condition the user already gave.
+                for key in (
+                    "origin_query",
+                    "origin_longitude",
+                    "origin_latitude",
+                    "origin_name",
+                    "origin_address",
+                    "origin_place_id",
+                ):
+                    request.pop(key, None)
+                missing = _missing_fields(request)
+                others = [MISSING_LABELS[field] for field in missing if field != "origin"]
+                question = (
+                    f"‘{origin_query}’ 장소를 찾지 못했어요. "
+                    "출발지를 역 이름이나 주소로 다시 알려 주세요."
+                )
+                if others:
+                    question += f" {', '.join(others)}도 함께 알려 주시면 바로 계산할게요."
+                update.update(
+                    {
+                        "parsed_request": request,
+                        "missing_fields": missing,
+                        "clarification": question,
+                    }
+                )
+                return update
             if not place_result.ok:
                 update["stop_reason"] = place_result.error.message if place_result.error else "장소 검색 실패"
                 update["error"] = place_result.error.code if place_result.error else "PLACE_SEARCH_FAILED"
@@ -736,6 +785,16 @@ class PlannerAgent:
             "current_route": {},
         }
 
+    @staticmethod
+    def _rollover_notice(request: Mapping[str, Any]) -> str:
+        if not request.get("departure_rolled_over"):
+            return ""
+        departure = _datetime(request.get("departure_at"))
+        if departure is None:
+            return ""
+        clock = departure.strftime("%H:%M")
+        return f"오늘 {clock}은 이미 지나서 내일({departure.strftime('%m/%d')}) {clock} 출발 기준으로 찾았어요."
+
     def _generate_response(self, state: PlannerState) -> dict[str, Any]:
         if state.get("clarification"):
             answer = str(state["clarification"])
@@ -776,6 +835,9 @@ class PlannerAgent:
                 ))
             lines.append(MEDICAL_NOTICE)
             answer = "\n".join(lines)
+        notice = self._rollover_notice(state.get("parsed_request") or {})
+        if notice:
+            answer = f"{notice}\n{answer}"
         self._log(
             state,
             event_type=EventType.RESPONSE_GENERATED,

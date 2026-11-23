@@ -1,0 +1,633 @@
+{
+  "now": "2026-11-23T14:00:00+09:00",
+  "fields": {
+    "origin": "출발지 문자열(공백 무시 비교), null이면 없어야 함",
+    "type": "hospital | pharmacy | null",
+    "departure": "now | HH:MM(당일) | +N HH:MM(N일 뒤) | null",
+    "travel": "최대 이동시간(분). 상관없음은 180, null이면 없어야 함",
+    "holiday": "is_public_holiday",
+    "note": "기대값은 단일 값, 허용 값 목록, 또는 {\"llm\": [...], \"rules\": [...]} 모드별 목록. null은 비워 두고 되묻기."
+  },
+  "cases": [
+    {
+      "id": "full-sentence",
+      "previous": {},
+      "last_question": null,
+      "message": "성남 판교역 신분당선에서 오늘 21시에 출발해 차로 20분 안에 갈 약국 찾아줘",
+      "expect": {
+        "origin": "성남 판교역 신분당선",
+        "type": "pharmacy",
+        "departure": "21:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "now-hospital",
+      "previous": {},
+      "last_question": null,
+      "message": "서울역에서 지금 출발해서 30분 안에 갈 수 있는 병원",
+      "expect": {
+        "origin": "서울역",
+        "type": "hospital",
+        "departure": "now",
+        "travel": 30
+      }
+    },
+    {
+      "id": "colon-time",
+      "previous": {},
+      "last_question": null,
+      "message": "강남역에서 21:30에 출발해 약국 25분 이내",
+      "expect": {
+        "origin": "강남역",
+        "type": "pharmacy",
+        "departure": "21:30",
+        "travel": 25
+      }
+    },
+    {
+      "id": "bare-place",
+      "previous": {},
+      "last_question": null,
+      "message": "창원중앙역",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": null,
+        "travel": null
+      }
+    },
+    {
+      "id": "near-origin",
+      "previous": {},
+      "last_question": null,
+      "message": "창원 중앙역 근처 약국 찾아줘",
+      "expect": {
+        "origin": "창원 중앙역",
+        "type": "pharmacy"
+      }
+    },
+    {
+      "id": "no-place",
+      "previous": {},
+      "last_question": null,
+      "message": "약국 찾아줘",
+      "expect": {
+        "origin": null,
+        "type": "pharmacy"
+      }
+    },
+    {
+      "id": "greeting",
+      "previous": {},
+      "last_question": null,
+      "message": "안녕하세요",
+      "expect": {
+        "origin": null,
+        "type": null,
+        "travel": null
+      }
+    },
+    {
+      "id": "home-unknown",
+      "previous": {},
+      "last_question": null,
+      "message": "집에서 가까운 약국",
+      "expect": {
+        "origin": null,
+        "type": "pharmacy"
+      }
+    },
+    {
+      "id": "scope-only",
+      "previous": {},
+      "last_question": null,
+      "message": "창원 권역 내에서 문 연 약국 찾아줘",
+      "expect": {
+        "origin": null,
+        "type": "pharmacy"
+      }
+    },
+    {
+      "id": "half-hour",
+      "previous": {},
+      "last_question": null,
+      "message": "부산역에서 밤 11시 반에 출발, 15분 이내 약국",
+      "expect": {
+        "origin": "부산역",
+        "type": "pharmacy",
+        "departure": "23:30",
+        "travel": 15
+      }
+    },
+    {
+      "id": "evening",
+      "previous": {},
+      "last_question": null,
+      "message": "대전역에서 저녁 7시에 출발해서 소아과 가려고, 20분 안에",
+      "expect": {
+        "origin": "대전역",
+        "type": "hospital",
+        "departure": "19:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "tomorrow-dentist",
+      "previous": {},
+      "last_question": null,
+      "message": "광주 송정역에서 내일 오전 9시에 치과 갈 건데 40분 안쪽으로",
+      "expect": {
+        "origin": "광주 송정역",
+        "type": "hospital",
+        "departure": "+1 09:00",
+        "travel": 40
+      }
+    },
+    {
+      "id": "midnight",
+      "previous": {},
+      "last_question": null,
+      "message": "판교역에서 자정에 출발해서 약국 20분 안에",
+      "expect": {
+        "origin": "판교역",
+        "type": "pharmacy",
+        "departure": "+1 00:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "time-first",
+      "previous": {},
+      "last_question": null,
+      "message": "오늘 밤 10시에 서면역에서 출발하는데 약국 15분 안에",
+      "expect": {
+        "origin": "서면역",
+        "type": "pharmacy",
+        "departure": "22:00",
+        "travel": 15
+      }
+    },
+    {
+      "id": "no-eseo",
+      "previous": {},
+      "last_question": null,
+      "message": "오늘 저녁 8시 반 동대구역 출발 병원 20분",
+      "expect": {
+        "origin": "동대구역",
+        "type": "hospital",
+        "departure": "20:30",
+        "travel": {
+          "llm": [
+            20,
+            null
+          ],
+          "rules": [
+            null
+          ]
+        }
+      }
+    },
+    {
+      "id": "one-hour",
+      "previous": {},
+      "last_question": null,
+      "message": "인천공항에서 한 시간 안에 갈 수 있는 병원",
+      "expect": {
+        "origin": "인천공항",
+        "type": "hospital",
+        "departure": "now",
+        "travel": 60
+      }
+    },
+    {
+      "id": "no-limit",
+      "previous": {},
+      "last_question": null,
+      "message": "대구 동성로에서 약국, 이동시간은 상관없어",
+      "expect": {
+        "origin": "대구 동성로",
+        "type": "pharmacy",
+        "departure": "now",
+        "travel": 180
+      }
+    },
+    {
+      "id": "origin-label",
+      "previous": {},
+      "last_question": null,
+      "message": "출발지는 수원역이고 약 사러 갈 거야. 10분 안에",
+      "expect": {
+        "origin": "수원역",
+        "type": "pharmacy",
+        "departure": "now",
+        "travel": 10
+      }
+    },
+    {
+      "id": "holiday",
+      "previous": {},
+      "last_question": null,
+      "message": "공휴일인데 해운대역에서 약국 20분 안에",
+      "expect": {
+        "origin": "해운대역",
+        "type": "pharmacy",
+        "travel": 20,
+        "holiday": true
+      }
+    },
+    {
+      "id": "answer-place",
+      "previous": {},
+      "last_question": "출발지와 기관 종류, 최대 이동시간을 알려 주세요.",
+      "message": "창원중앙역",
+      "expect": {
+        "origin": "창원중앙역"
+      }
+    },
+    {
+      "id": "answer-type",
+      "previous": {
+        "origin_query": "창원중앙역"
+      },
+      "last_question": "계산하려면 기관 종류(병원 또는 약국), 출발 날짜와 시각(생략하면 지금 출발), 최대 이동시간을(를) 더 알려 주세요.",
+      "message": "약국",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "pharmacy",
+        "travel": null
+      }
+    },
+    {
+      "id": "answer-minutes",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy"
+      },
+      "last_question": "계산하려면 출발 날짜와 시각(생략하면 지금 출발), 최대 이동시간을(를) 더 알려 주세요.",
+      "message": "20분",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "pharmacy",
+        "departure": "now",
+        "travel": 20
+      }
+    },
+    {
+      "id": "answer-long",
+      "previous": {
+        "origin_query": "창원중앙역"
+      },
+      "last_question": "계산하려면 기관 종류(병원 또는 약국), 출발 날짜와 시각(생략하면 지금 출발), 최대 이동시간을(를) 더 알려 주세요.",
+      "message": "병원에 갈거고 오후 6시10분에 출발할거야. 이동시간은 상관없고 창원 권역 내에서 내가 도착했을때 문이열려있는곳을 찾아줘",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "hospital",
+        "departure": "18:10",
+        "travel": 180
+      }
+    },
+    {
+      "id": "follow-offset",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "30분 뒤에 출발하면?",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "pharmacy",
+        "departure": "21:30",
+        "travel": 20
+      }
+    },
+    {
+      "id": "follow-type",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "병원으로 바꿔줘",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "hospital",
+        "departure": "21:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "follow-origin-eseo",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "마산역에서 출발하면?",
+      "expect": {
+        "origin": "마산역",
+        "type": "pharmacy",
+        "departure": "21:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "follow-origin-change",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "출발지를 마산역으로 바꿔줘",
+      "expect": {
+        "origin": "마산역",
+        "type": "pharmacy",
+        "departure": "21:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "follow-travel",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "10분 안으로 줄여줘",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "pharmacy",
+        "departure": "21:00",
+        "travel": 10
+      }
+    },
+    {
+      "id": "follow-tomorrow",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "내일 같은 시간이면?",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "pharmacy",
+        "departure": "+1 21:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "follow-same-place",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "같은 곳에서 약국 말고 병원",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "hospital",
+        "departure": "21:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "past-time",
+      "now": "2026-11-23T20:00:00+09:00",
+      "previous": {},
+      "last_question": null,
+      "message": "창원중앙역에서 오후 6시에 출발해서 약국 20분 안에",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "pharmacy",
+        "departure": "+1 18:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "h-a-leading-now",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "지금 울산역에서 출발해서 약국 15분 안에",
+      "expect": {
+        "origin": "울산역",
+        "type": "pharmacy",
+        "departure": "now",
+        "travel": 15
+      }
+    },
+    {
+      "id": "h-a-label-polite",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "출발지는 청주역입니다. 병원 30분 이내",
+      "expect": {
+        "origin": "청주역",
+        "type": "hospital",
+        "departure": "now",
+        "travel": 30
+      }
+    },
+    {
+      "id": "h-a-change-location",
+      "group": "holdout",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "출발 위치를 김해공항으로 변경",
+      "expect": {
+        "origin": "김해공항",
+        "type": "pharmacy",
+        "departure": "21:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "h-a-office",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "회사에서 갈 만한 약국 10분 안에",
+      "expect": {
+        "origin": null,
+        "type": "pharmacy",
+        "travel": 10
+      }
+    },
+    {
+      "id": "h-a-around",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "목포역 주변 병원 찾아줘",
+      "expect": {
+        "origin": "목포역",
+        "type": "hospital"
+      }
+    },
+    {
+      "id": "h-a-chulbal-comma",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "여수엑스포역 출발, 약국",
+      "expect": {
+        "origin": "여수엑스포역",
+        "type": "pharmacy"
+      }
+    },
+    {
+      "id": "h-b-noon-past",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "정오에 대구역에서 출발해서 약국 20분 안에",
+      "expect": {
+        "origin": "대구역",
+        "type": "pharmacy",
+        "departure": "+1 12:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "h-b-no-ampm",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "광주역에서 9시에 출발해서 약국 20분 안에",
+      "expect": {
+        "origin": "광주역",
+        "type": "pharmacy",
+        "departure": "21:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "h-b-dawn",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "새벽 2시에 전주역에서 출발 약국 20분 안에",
+      "expect": {
+        "origin": "전주역",
+        "type": "pharmacy",
+        "departure": "+1 02:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "h-b-night-half",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "밤 9시 반에 청량리역에서 출발해서 병원 30분 안에",
+      "expect": {
+        "origin": "청량리역",
+        "type": "hospital",
+        "departure": "21:30",
+        "travel": 30
+      }
+    },
+    {
+      "id": "h-b-night-twelve",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "밤 12시에 수원역에서 출발해 약국 20분 안에",
+      "expect": {
+        "origin": "수원역",
+        "type": "pharmacy",
+        "departure": "+1 00:00",
+        "travel": 20
+      }
+    },
+    {
+      "id": "h-c-ent",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "부산역에서 이비인후과 20분 안에",
+      "expect": {
+        "origin": "부산역",
+        "type": "hospital",
+        "travel": 20
+      }
+    },
+    {
+      "id": "h-c-prescription",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "병원에서 받은 처방전으로 약 타러 갈 건데 서울역에서 15분 안에",
+      "expect": {
+        "origin": "서울역",
+        "type": "pharmacy",
+        "travel": 15
+      }
+    },
+    {
+      "id": "h-c-instead",
+      "group": "holdout",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "pharmacy",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "약국 대신 병원으로 알아봐줘",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "hospital"
+      }
+    },
+    {
+      "id": "h-c-not",
+      "group": "holdout",
+      "previous": {
+        "origin_query": "창원중앙역",
+        "institution_type": "hospital",
+        "departure_at": "2026-11-23T21:00:00+09:00",
+        "max_travel_seconds": 1200
+      },
+      "last_question": null,
+      "message": "병원 아니고 약국이요",
+      "expect": {
+        "origin": "창원중앙역",
+        "type": "pharmacy"
+      }
+    },
+    {
+      "id": "h-c-origin-has-hospital",
+      "group": "holdout",
+      "previous": {},
+      "last_question": null,
+      "message": "창원 한마음병원에서 출발해서 약국 10분 안에",
+      "expect": {
+        "origin": "창원 한마음병원",
+        "type": "pharmacy",
+        "travel": 10
+      }
+    }
+  ]
+}

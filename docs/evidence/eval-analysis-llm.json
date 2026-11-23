@@ -1,0 +1,326 @@
+{
+  "mode": "llm",
+  "model": "gpt-4o-mini",
+  "now": "2026-11-23T14:00:00+09:00",
+  "cases": 30,
+  "passed": 16,
+  "accuracy": 0.533,
+  "field_accuracy": {
+    "origin": "23/30",
+    "type": "25/29",
+    "departure": "14/21",
+    "travel": "22/25",
+    "holiday": "1/1"
+  },
+  "llm_fallback_cases": 30,
+  "results": [
+    {
+      "id": "full-sentence",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "now-hospital",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "colon-time",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "bare-place",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "near-origin",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "origin": {
+          "expected": "창원 중앙역",
+          "actual": null
+        }
+      }
+    },
+    {
+      "id": "no-place",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "greeting",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "home-unknown",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "origin": {
+          "expected": null,
+          "actual": "집"
+        }
+      }
+    },
+    {
+      "id": "scope-only",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "half-hour",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "departure": {
+          "expected": "23:30",
+          "actual": "23:00"
+        }
+      }
+    },
+    {
+      "id": "evening",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "type": {
+          "expected": "hospital",
+          "actual": null
+        },
+        "departure": {
+          "expected": "19:00",
+          "actual": "07:00"
+        }
+      }
+    },
+    {
+      "id": "tomorrow-dentist",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "type": {
+          "expected": "hospital",
+          "actual": null
+        }
+      }
+    },
+    {
+      "id": "midnight",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "departure": {
+          "expected": "+1 00:00",
+          "actual": "now"
+        }
+      }
+    },
+    {
+      "id": "time-first",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "origin": {
+          "expected": "서면역",
+          "actual": "오늘 밤 10시에 서면역"
+        }
+      }
+    },
+    {
+      "id": "no-eseo",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "origin": {
+          "expected": "동대구역",
+          "actual": null
+        },
+        "departure": {
+          "expected": "20:30",
+          "actual": "08:00"
+        },
+        "travel": {
+          "expected": 20,
+          "actual": null
+        }
+      }
+    },
+    {
+      "id": "one-hour",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "departure": {
+          "expected": "now",
+          "actual": null
+        },
+        "travel": {
+          "expected": 60,
+          "actual": null
+        }
+      }
+    },
+    {
+      "id": "no-limit",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "origin-label",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "origin": {
+          "expected": "수원역",
+          "actual": "수원역이고 약 사러 갈 거야"
+        },
+        "type": {
+          "expected": "pharmacy",
+          "actual": null
+        },
+        "departure": {
+          "expected": "now",
+          "actual": null
+        }
+      }
+    },
+    {
+      "id": "holiday",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "origin": {
+          "expected": "해운대역",
+          "actual": "공휴일인데 해운대역"
+        }
+      }
+    },
+    {
+      "id": "answer-place",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "answer-type",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "answer-minutes",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "departure": {
+          "expected": "now",
+          "actual": null
+        },
+        "travel": {
+          "expected": 20,
+          "actual": null
+        }
+      }
+    },
+    {
+      "id": "answer-long",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "follow-offset",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "follow-type",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "follow-origin-eseo",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "follow-origin-change",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "origin": {
+          "expected": "마산역",
+          "actual": "를 마산역으로 바꿔줘"
+        }
+      }
+    },
+    {
+      "id": "follow-travel",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "follow-tomorrow",
+      "passed": true,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {}
+    },
+    {
+      "id": "follow-same-place",
+      "passed": false,
+      "source": "rules_fallback",
+      "llm_error_type": "RateLimitError",
+      "mismatches": {
+        "type": {
+          "expected": "hospital",
+          "actual": "pharmacy"
+        }
+      }
+    }
+  ]
+}

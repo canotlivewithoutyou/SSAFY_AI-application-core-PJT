@@ -1,0 +1,218 @@
+r"""Measure how accurately the analyze_request stage extracts visit conditions.
+
+Runs every case in ``eval_cases.json`` through ``PlannerAgent._analyze_request``
+only (no Kakao or NMC calls) with a fixed clock, then reports per-case and
+per-field accuracy.
+
+Usage from the repository root::
+
+    python -m backend.scripts.eval_analysis --mode rules
+    python -m backend.scripts.eval_analysis --mode llm
+    python -m backend.scripts.eval_analysis --mode llm --save   # docs/evidence/eval-analysis-llm.json
+
+Expected values may be a single value, a list of acceptable values, or an
+object keyed by mode (``{"llm": [20, null], "rules": [null]}``). ``null`` means
+the field must stay empty so the planner asks the user. A case may override the
+global ``now``.
+
+``rules`` ignores the LLM even when a key is configured. ``llm`` uses the
+configured OpenAI model; each case costs one model call. ``last_question`` in a
+case is recorded for the next analyzer version and is not sent yet.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import replace
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from backend.app.agents.llm import OpenAIAnalyzer
+from backend.app.agents.parsing import SEOUL
+from backend.app.agents.planner import PlannerAgent
+from backend.app.config import PROJECT_ROOT, get_settings
+
+
+CASES_PATH = Path(__file__).with_name("eval_cases.json")
+FIELDS = ("origin", "type", "departure", "travel", "holiday")
+
+
+class _NoTools:
+    """The analyze stage never calls Tools; fail loudly if that changes."""
+
+    def invoke(self, name: str, arguments: dict[str, Any]) -> Any:
+        raise AssertionError(f"analysis must not call Tool {name}")
+
+
+class _RecordingAnalyzer:
+    """Wrap the real analyzer so a swallowed LLM failure stays visible."""
+
+    def __init__(self, inner: OpenAIAnalyzer) -> None:
+        self.inner = inner
+        self.last_error: str | None = None
+
+    def analyze(self, message: str, *, previous: Any, now: datetime) -> dict[str, Any]:
+        self.last_error = None
+        try:
+            return self.inner.analyze(message, previous=previous, now=now)
+        except Exception as error:
+            self.last_error = type(error).__name__
+            raise
+
+
+def _departure_label(value: Any, now: datetime) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    value = value.astimezone(SEOUL)
+    if value.replace(microsecond=0) == now.replace(microsecond=0):
+        return "now"
+    days = (value.date() - now.date()).days
+    clock = value.strftime("%H:%M")
+    return clock if days == 0 else f"{days:+d} {clock}"
+
+
+def _actual(parsed: dict[str, Any], now: datetime) -> dict[str, Any]:
+    seconds = parsed.get("max_travel_seconds")
+    return {
+        "origin": parsed.get("origin_query"),
+        "type": parsed.get("institution_type"),
+        "departure": _departure_label(parsed.get("departure_at"), now),
+        "travel": seconds // 60 if isinstance(seconds, int) else None,
+        "holiday": parsed.get("is_public_holiday"),
+    }
+
+
+def _accepted(expected: Any, mode: str) -> list[Any]:
+    if isinstance(expected, dict):
+        expected = expected[mode]
+    return expected if isinstance(expected, list) else [expected]
+
+
+def _same(field: str, expected: Any, actual: Any) -> bool:
+    if field == "origin" and isinstance(expected, str) and isinstance(actual, str):
+        return expected.replace(" ", "") == actual.replace(" ", "")
+    return expected == actual
+
+
+def _matches(field: str, expected: Any, actual: Any, mode: str) -> bool:
+    return any(_same(field, option, actual) for option in _accepted(expected, mode))
+
+
+def run(mode: str) -> dict[str, Any]:
+    spec = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+    default_now = datetime.fromisoformat(spec["now"]).astimezone(SEOUL)
+    clock = {"now": default_now}
+    settings = get_settings()
+    recorder: _RecordingAnalyzer | None = None
+    if mode == "llm":
+        if not (settings.openai_api_key and settings.openai_model):
+            raise SystemExit("llm 모드에는 OPENAI_API_KEY와 OPENAI_MODEL이 필요합니다.")
+        recorder = _RecordingAnalyzer(OpenAIAnalyzer(settings))
+    else:
+        settings = replace(settings, openai_api_key="", openai_model="")
+
+    agent = PlannerAgent(
+        settings, registry=_NoTools(), analyzer=recorder, now=lambda: clock["now"]
+    )
+    field_total = {field: 0 for field in FIELDS}
+    field_hit = {field: 0 for field in FIELDS}
+    results: list[dict[str, Any]] = []
+    for case in spec["cases"]:
+        now = (
+            datetime.fromisoformat(case["now"]).astimezone(SEOUL)
+            if case.get("now")
+            else default_now
+        )
+        clock["now"] = now
+        update = agent._analyze_request(
+            {
+                "session_id": f"eval-{case['id']}",
+                "request_id": f"eval-{case['id']}",
+                "user_message": case["message"],
+                "parsed_request": dict(case["previous"]),
+            }
+        )
+        actual = _actual(update["parsed_request"], now)
+        mismatches = {}
+        for field, expected in case["expect"].items():
+            field_total[field] += 1
+            if _matches(field, expected, actual[field], mode):
+                field_hit[field] += 1
+            else:
+                mismatches[field] = {
+                    "expected": _accepted(expected, mode),
+                    "actual": actual[field],
+                }
+        results.append(
+            {
+                "id": case["id"],
+                "group": case.get("group", "dev"),
+                "passed": not mismatches,
+                "source": update["analysis_source"],
+                "llm_error_type": recorder.last_error if recorder else None,
+                "mismatches": mismatches,
+            }
+        )
+
+    passed = sum(item["passed"] for item in results)
+    return {
+        "mode": mode,
+        "model": settings.openai_model or None,
+        "now": spec["now"],
+        "cases": len(results),
+        "passed": passed,
+        "accuracy": round(passed / len(results), 3),
+        "field_accuracy": {
+            field: f"{field_hit[field]}/{field_total[field]}"
+            for field in FIELDS
+            if field_total[field]
+        },
+        "holdout": {
+            "cases": sum(item["group"] == "holdout" for item in results),
+            "passed": sum(
+                item["passed"] for item in results if item["group"] == "holdout"
+            ),
+        },
+        "llm_fallback_cases": sum(item["source"] == "rules_fallback" for item in results),
+        "results": results,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=("rules", "llm"), default="rules")
+    parser.add_argument("--save", action="store_true")
+    args = parser.parse_args()
+
+    report = run(args.mode)
+    for item in report["results"]:
+        mark = "PASS" if item["passed"] else "FAIL"
+        tag = " H" if item["group"] == "holdout" else "  "
+        line = f"[{mark}]{tag} {item['id']:<24} {item['source']}"
+        if item["llm_error_type"]:
+            line += f" ({item['llm_error_type']})"
+        print(line)
+        for field, diff in item["mismatches"].items():
+            print(f"         {field}: expected={diff['expected']!r} actual={diff['actual']!r}")
+    print()
+    print(f"mode={report['mode']} model={report['model']} passed={report['passed']}/{report['cases']} ({report['accuracy']:.0%})")
+    print("field accuracy:", report["field_accuracy"])
+    if report["holdout"]["cases"]:
+        print(f"holdout: {report['holdout']['passed']}/{report['holdout']['cases']}")
+    if report["llm_fallback_cases"]:
+        print(f"주의: {report['llm_fallback_cases']}건이 LLM 실패로 규칙 경로를 탔습니다.")
+
+    if args.save:
+        output = PROJECT_ROOT / "docs" / "evidence" / f"eval-analysis-{args.mode}.json"
+        output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"saved: {output.relative_to(PROJECT_ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

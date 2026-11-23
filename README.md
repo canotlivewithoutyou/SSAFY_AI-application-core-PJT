@@ -8,9 +8,6 @@
   <img src="./design/yeollyeo-doc/mockups/13-desktop-main-search-v1.png" width="100%" alt="열려있DOC 데스크톱 메인 검색 화면 목업" />
 </p>
 
-> [!NOTE]
-> 2026년 11월 20일 기준 필수 기능 F3001~F3019를 구현했습니다. 자동 테스트 **49건**과 Python 문법 검사를 통과했고, SSAFY GMS(OpenAI)·카카오·국립중앙의료원 실제 API로 대표 시나리오 5개와 브라우저 E2E 9단계를 검증했습니다. 결과는 [검증 결과](./docs/05_검증_결과.md)에 있습니다. 심화 기능 F3020~F3023은 적용하지 않았습니다.
-
 > [!IMPORTANT]
 > 공개 운영시간과 예상 이동시간을 바탕으로 한 방문 안내입니다. 실제 운영 및 접수 여부는 방문 전 기관에 확인해 주세요. 이 서비스는 전문가의 의료 상담을 대신하지 않습니다.
 
@@ -174,73 +171,6 @@ python -m http.server 5500 --directory frontend
 ```
 
 브라우저에서 <http://localhost:5500>을 엽니다. 프론트엔드는 로컬 실행 시 기본적으로 `http://localhost:8000/api/v1`의 API를 사용합니다.
-
-## 환경변수
-
-`.env.example`을 복사한 로컬 `.env`에 실제 값을 입력합니다. 키 원문은 문서·화면·로그·커밋에 남기지 않습니다.
-
-| 변수 | 기본값 | 용도 |
-|---|---|---|
-| `APP_ENV` | `local` | 실행 환경 이름 |
-| `DATABASE_PATH` | `backend/data/planner.db` | SQLite 파일 경로 |
-| `CORS_ORIGINS` | 로컬 프론트 주소 | 허용할 Origin, 쉼표로 구분 |
-| `REPLAN_LIMIT` | `5` | 후보 재탐색 횟수 상한 |
-| `UPSTREAM_TIMEOUT_SECONDS` | `10` | 외부 API 요청 제한시간 |
-| `OPENAI_API_KEY` | 비어 있음 | 요청 분석에 사용할 키. SSAFY GMS 키 사용 |
-| `OPENAI_API_BASE` | 비어 있음 | GMS 키를 쓸 때 필수. `https://gms.ssafy.io/gmsapi/api.openai.com/v1` |
-| `OPENAI_MODEL` | 비어 있음 | 요청 분석에 사용할 모델 이름. 검증은 `gpt-4o-mini` |
-| `KAKAO_REST_API_KEY` | 비어 있음 | Kakao Local·Mobility API |
-| `NMC_SERVICE_KEY` | 비어 있음 | 국립중앙의료원·공공데이터포털 API |
-
-환경변수를 바꾼 뒤에는 백엔드 서버를 다시 시작합니다. API는 키 원문을 반환하거나 로그에 기록하지 않고 설정 여부만 보여 줍니다.
-
-> [!WARNING]
-> - `OPENAI_API_BASE` 없이 GMS 키를 쓰면 요청이 OpenAI 기본 주소로 가서 401 오류가 납니다. 이때 서비스는 멈추지 않고 규칙 기반 분석(`rules_fallback`)으로 대체하므로, 실행 로그의 `source`로 LLM 사용 여부를 확인하세요.
-> - 설정 코드는 이미 있는 OS·터미널 환경변수를 `.env`보다 우선합니다(`load_dotenv(override=False)`). `.env`를 바꿨는데 반영되지 않으면 열려 있는 PowerShell 창을 모두 닫고 새 창 하나에서 서버를 실행하세요. `--reload`로 띄운 서버는 `Ctrl+C` 뒤에도 프로세스가 남을 수 있으니 `Get-NetTCPConnection -LocalPort 8000 -State Listen`으로 확인합니다.
-
-## API 키 발급과 설정
-
-| 변수 | 발급처 | 절차 요약 |
-|---|---|---|
-| `OPENAI_API_KEY`, `OPENAI_API_BASE` | [SSAFY GMS](https://gms.ssafy.io/web/) | "Key 발급 신청" → 승인 후 "Key 조회"에서 확인. 남은 크레딧은 `GET https://gms.ssafy.io/gmsapi/key-info` (Bearer 인증)로 확인 |
-| `KAKAO_REST_API_KEY` | [Kakao Developers](https://developers.kakao.com/) | 앱 생성 → 앱 키의 REST API 키 사용. 카카오맵(로컬) 사용 설정. 같은 키로 [카카오모빌리티 길찾기](https://developers.kakaomobility.com/) 호출 |
-| `NMC_SERVICE_KEY` | [공공데이터포털](https://www.data.go.kr/) | [전국 약국 정보 조회 서비스](https://www.data.go.kr/data/15000576/openapi.do)와 [전국 병·의원 찾기 서비스](https://www.data.go.kr/data/15000736/openapi.do) 활용신청 → 마이페이지의 일반 인증키 사용 |
-
-## 외부 API 출처와 이용 조건
-
-2026-11-20에 각 제공처 페이지에서 확인한 내용입니다. 한도와 요금은 제공처 사정으로 바뀔 수 있으므로 제출·운영 전에 다시 확인합니다.
-
-| API | 제공처 | 사용 오퍼레이션 | 호출 한도 | 이용 조건 |
-|---|---|---|---|---|
-| 전국 약국 정보 조회 서비스 | 국립중앙의료원 (공공데이터포털 15000576) | 약국 위치정보 조회 `getParmacyLcinfoInqire`, 약국별 기본정보 조회 `getParmacyBassInfoInqire` | 계정별 일일 허용량. 공개 상세 페이지에 수치가 없어 활용신청 상세(마이페이지)에서 확인. 초과 시 결과 코드 22 | 무료, 이용허락범위 제한 없음 |
-| 전국 병·의원 찾기 서비스 | 국립중앙의료원 (공공데이터포털 15000736) | 병·의원 위치정보 조회 `getHsptlMdcncLcinfoInqire`, 병·의원별 기본정보 조회 `getHsptlBassInfoInqire` | 위와 같음 | 무료, 이용허락범위 제한 없음 |
-| 카카오 로컬 키워드로 장소 검색 | Kakao Developers | `GET /v2/local/search/keyword.json` | 일 100,000건 무료, 초과분은 유료 API 적용 시 건당 과금 ([쿼터](https://developers.kakao.com/docs/ko/getting-started/quota)) | [운영정책](https://developers.kakao.com/terms/ko/site-policies): 쿼터 준수, 데이터·키 제3자 제공 금지, 캐시는 사용자 환경 개선 목적·최신 상태 유지 |
-| 카카오모빌리티 자동차 길찾기 | 카카오모빌리티 | `GET /v1/directions` | 일 10,000건 무료, 초과분 건당 과금 ([가격](https://developers.kakaomobility.com/price/)) | 제공처 정책 준수 |
-| 카카오모빌리티 미래 운행 정보 길찾기 | 카카오모빌리티 | `GET /v1/future/directions` | 일 5,000건 무료, 초과분 건당 과금 ([가격](https://developers.kakaomobility.com/price/)) | 제공처 정책 준수 |
-| OpenAI `gpt-4o-mini` (GMS 경유) | SSAFY GMS | LangChain `ChatOpenAI` 구조화 출력 | 팀별 발급 크레딧 범위 | GMS 안내: 키를 클라이언트 코드에 하드코딩하지 않고 서버 환경변수로 관리 |
-
-서비스 운영 방침
-- 운영시간과 경로는 제공처 응답 값을 그대로 쓰고, 없는 값은 "확인 필요" 또는 "경로 확인 불가"로 표시합니다.
-- 요청당 Tool 결과는 같은 대화 세션 안에서만 캐시하고, 서버를 재시작하면 사라집니다. 외부 API 원본 응답은 저장하지 않습니다.
-- 공개 운영시간 기반 안내이며 실제 운영·접수 여부와 의료 판단은 기관과 전문가에게 확인하도록 안내합니다.
-
-## 필수·심화 기능 구분
-
-| 구분 | 요구사항 | 적용 |
-|---|---|---|
-| 필수 | F3001~F3019 (Tool 4종, LangGraph Agent, 이벤트·로깅 Agent, 계획 관리, FastAPI, 화면) | 모두 구현·검증 |
-| 심화 | F3020 이상 징후 판단, F3021 Planner·Worker, F3022 RAG Tool, F3023 캘린더 Tool | 적용하지 않음 |
-
-## 외부 Tool
-
-| Tool | 역할 |
-|---|---|
-| `search_place` | 출발지 이름을 좌표로 변환하고 동명 장소 여부 확인 |
-| `search_nearby_institutions` | 출발지 주변 병원·약국 후보와 기관 ID 조회 |
-| `get_institution_detail` | `hpid` 기준 기관 상세·방문일 운영시간 조회 |
-| `get_driving_route` | 출발 시각에 맞춰 현재 또는 미래 자동차 경로·주행시간 계산 |
-
-`GET /api/v1/meta/tools`에서 각 Tool의 사용 시점, 입력·출력, 실패 코드와 구현 여부를 확인할 수 있습니다. `GET /api/v1/meta/graph`는 현재 LangGraph 구조를 Mermaid 문자열로 반환합니다.
 
 ## API
 

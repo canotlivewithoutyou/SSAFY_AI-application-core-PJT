@@ -13,6 +13,7 @@ class PlannerRequest(TypedDict, total=False):
     institution_type: Literal["hospital", "pharmacy"]
     departure_at: datetime
     departure_was_defaulted: bool
+    departure_rolled_over: bool
     max_travel_seconds: int
     is_public_holiday: bool
 
